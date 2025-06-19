@@ -1,4 +1,4 @@
-// =================================================================
+/ =================================================================
 // ==== 7. FILE: src/routes/matching.routes.ts =====================
 // =================================================================
 import { Router, Request, Response } from 'express';
@@ -12,10 +12,10 @@ import { ObjectId } from 'mongodb';
 const router = Router();
 
 // --- Configuration for Dynamic Field Matching ---
-const fieldMapping: { [key: string]: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
-    'name':           ['name', 'regex', 25],
-    'address':        ['address.full_address', 'regex', 20],
-    'phone':          ['contact.phone', 'regex-digits', 15],
+const fieldMapping: { [key in keyof UnlinkedPayment]?: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
+    'name':           ['name', 'regex', 25], // Assuming you might construct this
+    'address':        ['address.full_address', 'regex', 20], // Assuming you might construct this
+    'phone':          ['contact.phone', 'regex-digits', 15], // Assuming you might construct this
     'Website':          ['website', 'regex-normalized', 40],
     'Email':            ['contact.email', 'exact', 50],
     'pincode':          ['campaign_list.pin_code', 'exact-in-array', 100],
@@ -32,9 +32,11 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     const businessesCollection = db.collection<Business>('business');
     const queryConditions: any[] = [];
 
-    for (const key in paymentData) {
-      if (paymentData.hasOwnProperty(key) && paymentData[key] && fieldMapping[key]) {
-        const [dbField, queryType] = fieldMapping[key];
+    // Use Object.keys to safely iterate over the paymentData
+    for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
+      const mapping = fieldMapping[key];
+      if (paymentData[key] && mapping) {
+        const [dbField, queryType] = mapping;
         const value = String(paymentData[key]!);
         let condition: any = {};
 
@@ -65,19 +67,22 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
         let score = 0;
         let reasons: string[] = [];
 
-        for (const key in paymentData) {
-            if (paymentData.hasOwnProperty(key) && paymentData[key] && fieldMapping[key]) {
-                const [dbField, , fieldScore] = fieldMapping[key];
+        for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
+            const mapping = fieldMapping[key];
+            if (paymentData[key] && mapping) {
+                const [dbField, , fieldScore] = mapping;
                 const paymentValue = String(paymentData[key]!);
                 let isMatch = false;
 
                 if (dbField === 'campaign_list.pin_code') {
                     if (business.campaign_list?.some(c => c.pin_code === paymentValue)) isMatch = true;
                 } else if (dbField.includes('.')) {
-                    const [parent, child] = dbField.split('.');
-                    if (business[parent] && business[parent][child] === paymentValue) isMatch = true;
+                    const [parent, child] = dbField.split('.') as (keyof Business)[];
+                    const businessParent = business[parent] as any; // Cast to any to allow indexing
+                    if (businessParent && businessParent[child] === paymentValue) isMatch = true;
                 } else {
-                    if (business[dbField] && String(business[dbField]).toLowerCase() === paymentValue.toLowerCase()) isMatch = true;
+                    const businessValue = business[dbField as keyof Business];
+                    if (businessValue && String(businessValue).toLowerCase() === paymentValue.toLowerCase()) isMatch = true;
                 }
 
                 if (isMatch) {
@@ -98,7 +103,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
       };
     });
 
-    // DEBUG: Log scores before filtering to see why a match might be dropped.
     console.log('--- Match Scores (before filtering): ---');
     scoredMatches.forEach(m => console.log(`  - ${m.name}: ${m.matchScore}`));
     console.log('----------------------------------------');
@@ -152,10 +156,10 @@ router.post('/reconcile-payment',
       const paymentsCollection = db.collection('payments');
       const newPaymentDoc = {
           payment_id: paymentData._id,
-          business_id: businessDoc.business_id || null, // The numeric ID from the business doc
+          business_id: businessDoc.business_id || null,
           campaign_id: paymentData['campaign-unique-id'] || null,
           brand_id: paymentData.brand || null,
-          brand: businessDoc.address?.state_name || null, // Example: taking state_name as brand
+          brand: businessDoc.address?.state_name || null,
           mailer_code: paymentData.pincode || null,
           payment_amount: paymentData.payment_amount || 0,
           payment_method: paymentData.payment_type || null,
@@ -164,8 +168,8 @@ router.post('/reconcile-payment',
           status: 'completed',
           billing_details: {
               email: paymentData.Email || null,
-              first_name: null, // Not available in Bubble payment data
-              last_name: null,  // Not available in Bubble payment data
+              first_name: null,
+              last_name: null,
               company_name: businessDoc.name || null,
               billing_address: {
                   street: paymentData['billing address'] || null,
@@ -176,7 +180,7 @@ router.post('/reconcile-payment',
               }
           },
           created_at: paymentData['Created Date'] ? new Date(paymentData['Created Date']) : null,
-          updated_at: new Date(), // Set updated_at to now
+          updated_at: new Date(),
           public_id: paymentData['Public business id'] || null,
       };
 
@@ -196,7 +200,6 @@ router.post('/reconcile-payment',
 
       if (!patchResponse.ok) {
           console.error('Failed to PATCH Bubble payment:', await patchResponse.text());
-          // Don't fail the whole request, but log the error
       } else {
           console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble.`);
       }
