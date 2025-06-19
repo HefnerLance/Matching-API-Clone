@@ -13,14 +13,13 @@ const router = Router();
 
 // --- Configuration for Dynamic Field Matching ---
 const fieldMapping: { [key in keyof UnlinkedPayment]?: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
-    'name':           ['name', 'regex', 25], // Assuming you might construct this
-    'address':        ['address.full_address', 'regex', 20], // Assuming you might construct this
-    'phone':          ['contact.phone', 'regex-digits', 15], // Assuming you might construct this
+    // These keys now exactly match the fields in the UnlinkedPayment type
     'Website':          ['website', 'regex-normalized', 40],
     'Email':            ['contact.email', 'exact', 50],
     'pincode':          ['campaign_list.pin_code', 'exact-in-array', 100],
     'Public business id': ['public_id', 'exact', 80],
 };
+
 
 const normalizeWebsite = (url: string): string => {
   if (!url) return '';
