@@ -13,13 +13,11 @@ const router = Router();
 
 // --- Configuration for Dynamic Field Matching ---
 const fieldMapping: { [key in keyof UnlinkedPayment]?: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
-    // These keys now exactly match the fields in the UnlinkedPayment type
     'Website':          ['website', 'regex-normalized', 40],
     'Email':            ['contact.email', 'exact', 50],
     'pincode':          ['campaign_list.pin_code', 'exact-in-array', 100],
     'Public business id': ['public_id', 'exact', 80],
 };
-
 
 const normalizeWebsite = (url: string): string => {
   if (!url) return '';
@@ -31,7 +29,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     const businessesCollection = db.collection<Business>('business');
     const queryConditions: any[] = [];
 
-    // Use Object.keys to safely iterate over the paymentData
     for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
       const mapping = fieldMapping[key];
       if (paymentData[key] && mapping) {
@@ -62,10 +59,26 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
 
     console.log(`Found ${matches.length} potential matches from DB.`);
 
-    const scoredMatches: PotentialMatch[] = matches.map(business => {
+    const enrichedMatchesPromises = matches.map(async (business) => {
+        // 1. Get linked payments count
+        const paymentsCollection = db.collection('payments');
+        const linkedPaymentsCount = await paymentsCollection.countDocuments({ business_id: business.business_id });
+
+        // 2. Get the most recent mail date from the campaign list
+        let lastMailDate: Date | null = null;
+        if (business.campaign_list?.length > 0) {
+            const mailDates = business.campaign_list
+                .map(c => c.mailed_on ? new Date(c.mailed_on) : null)
+                .filter((d): d is Date => d instanceof Date && !isNaN(d.getTime()));
+
+            if (mailDates.length > 0) {
+                lastMailDate = new Date(Math.max(...mailDates.map(d => d.getTime())));
+            }
+        }
+
+        // 3. Score the match
         let score = 0;
         let reasons: string[] = [];
-
         for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
             const mapping = fieldMapping[key];
             if (paymentData[key] && mapping) {
@@ -77,7 +90,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     if (business.campaign_list?.some(c => c.pin_code === paymentValue)) isMatch = true;
                 } else if (dbField.includes('.')) {
                     const [parent, child] = dbField.split('.') as (keyof Business)[];
-                    const businessParent = business[parent] as any; // Cast to any to allow indexing
+                    const businessParent = business[parent] as any;
                     if (businessParent && businessParent[child] === paymentValue) isMatch = true;
                 } else {
                     const businessValue = business[dbField as keyof Business];
@@ -91,16 +104,21 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
             }
         }
 
-      return {
-        businessId: business._id.toHexString(),
-        name: business.name || null,
-        website: business.website || null,
-        address: business.address?.full_address || null,
-        email: business.contact?.email || null,
-        matchScore: score,
-        matchReason: `Matched on: ${reasons.join(', ')}`,
-      };
+        return {
+          businessId: business._id.toHexString(),
+          name: business.name || null,
+          website: business.website || null,
+          address: business.address?.full_address || null,
+          email: business.contact?.email || null,
+          public_id: business.public_id || null, // Added public_id
+          matchScore: score,
+          matchReason: `Matched on: ${reasons.join(', ')}`,
+          linkedPaymentsCount: linkedPaymentsCount,
+          lastMailDate: lastMailDate ? lastMailDate.toISOString() : null,
+        };
     });
+
+    const scoredMatches = await Promise.all(enrichedMatchesPromises);
 
     console.log('--- Match Scores (before filtering): ---');
     scoredMatches.forEach(m => console.log(`  - ${m.name}: ${m.matchScore}`));
@@ -138,7 +156,6 @@ router.post('/reconcile-payment',
     try {
       const db = getDb();
 
-      // 1. Fetch full payment data from Bubble
       const bubbleResponse = await fetch(bubbleGetApiUrl, {
         headers: { 'Authorization': `Bearer ${apiKey}` }
       });
@@ -146,12 +163,10 @@ router.post('/reconcile-payment',
       const bubbleData = await bubbleResponse.json();
       const paymentData = bubbleData.response as UnlinkedPayment;
 
-      // 2. Fetch the matched business document to get its details
       const businessCollection = db.collection<Business>('business');
       const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
       if (!businessDoc) throw new Error('Business to reconcile not found in database.');
 
-      // 3. Construct the new document for the 'payments' collection
       const paymentsCollection = db.collection('payments');
       const newPaymentDoc = {
           payment_id: paymentData._id,
@@ -186,7 +201,6 @@ router.post('/reconcile-payment',
       await paymentsCollection.insertOne(newPaymentDoc);
       console.log(`Successfully saved reconciled payment for business ${businessId}`);
 
-      // 4. PATCH the original payment in Bubble to mark it as reconciled
       const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
       const patchResponse = await fetch(bubblePatchApiUrl, {
           method: 'PATCH',
