@@ -1,13 +1,12 @@
 import { ObjectId } from 'mongodb';
 
 // Represents the incoming data from Bubble for an unlinked payment.
-// Updated to explicitly list all possible fields based on your screenshot.
 export interface UnlinkedPayment {
   _id: string;
   pincode?: string;
   'campaign-unique-id'?: string;
   ChargeID?: string;
-  'Date Received'?: string; // Date comes as ISO string
+  'Date Received'?: string;
   Email?: string;
   'expiration_date'?: string;
   'last 4 of CC number'?: number;
@@ -28,12 +27,12 @@ export interface UnlinkedPayment {
   'Created Date'?: string;
 }
 
-// Represents the structure of a document in the 'businesses' collection
+// Represents the structure of a document in the 'business' collection
 interface Address {
   street?: string;
   city?: string;
   state?: string;
-  state_name?: string; // Added to match usage in reconcile route
+  state_name?: string;
   zipCode?: string;
   full_address?: string;
 }
@@ -62,13 +61,16 @@ export interface Business {
 }
 
 // Represents a potential match returned by the API
-// All properties that might be missing are marked as allowing `null`.
 export interface PotentialMatch {
   businessId: string;
   name: string | null;
   website: string | null;
   address: string | null;
   email: string | null;
+  public_id: string | null; // Correctly added
   matchScore: number;
   matchReason: string;
+  linkedPaymentsCount: number;
+  campaignPinCode: string; // Correctly added
+  campaignMailDate: string | null; // Correctly added
 }
