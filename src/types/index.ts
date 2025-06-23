@@ -67,10 +67,17 @@ export interface PotentialMatch {
   website: string | null;
   address: string | null;
   email: string | null;
-  public_id: string | null; // Correctly added
+  public_id: string | null;
   matchScore: number;
   matchReason: string;
   linkedPaymentsCount: number;
-  campaignPinCode: string; // Correctly added
-  campaignMailDate: string | null; // Correctly added
+  campaignPinCode: string;
+  campaignMailDate: string | null;
+  scoreBreakdown: ScoreBreakdownItem[]; // <-- ADD THIS LINE
+}
+export interface ScoreBreakdownItem {
+  field: string;
+  value: string | number | boolean | undefined;
+  weight: number;
+  matched: boolean;
 }

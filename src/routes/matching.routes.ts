@@ -6,7 +6,7 @@ import { body, validationResult } from 'express-validator';
 import fetch from 'node-fetch';
 import { getDb } from '../database';
 import config from '../config';
-import { UnlinkedPayment, Business, PotentialMatch } from '../types';
+import { UnlinkedPayment, Business, PotentialMatch, ScoreBreakdownItem } from '../types'; // Assuming ScoreBreakdownItem is added to types
 import { ObjectId } from 'mongodb';
 
 const router = Router();
@@ -66,48 +66,60 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     for (const business of matches) {
         const linkedPaymentsCount = await db.collection('payments').countDocuments({ business_id: business.business_id });
 
+        const allCampaignMailDates = business.campaign_list
+            .map(c => c.mailed_on ? new Date(c.mailed_on).getTime() : null)
+            .filter((d): d is number => d !== null);
+
+        const isEarlyPayment = allCampaignMailDates.length > 0 && paymentDate.getTime() < Math.min(...allCampaignMailDates);
+
         if (business.campaign_list && business.campaign_list.length > 0) {
             for (const campaign of business.campaign_list) {
-                let score = 0;
-                let reasons: { field: string, score: number }[] = [];
 
-                // Score based on matching fields
-                for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
+                let scoreBreakdown: ScoreBreakdownItem[] = [];
+
+                // Build the score breakdown for each possible field
+                for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
                     const mapping = fieldMapping[key];
-                    if (paymentData[key] && mapping) {
+                    if (mapping) {
                         const [dbField, , fieldScore] = mapping;
-                        const paymentValue = String(paymentData[key]!);
+                        const paymentValue = paymentData[key];
                         let isMatch = false;
 
-                        if (dbField === 'campaign_list.pin_code' && campaign.pin_code === paymentValue) isMatch = true;
-                        else if (dbField.includes('.')) {
-                            const [parent, child] = dbField.split('.') as (keyof Business)[];
-                            const businessParent = business[parent] as any;
-                            if (businessParent && businessParent[child] === paymentValue) isMatch = true;
-                        } else {
-                            const businessValue = business[dbField as keyof Business];
-                            if (businessValue && String(businessValue).toLowerCase() === paymentValue.toLowerCase()) isMatch = true;
+                        if (paymentValue) {
+                            if (dbField === 'campaign_list.pin_code' && campaign.pin_code === paymentValue) isMatch = true;
+                            else if (dbField.includes('.')) {
+                                const [parent, child] = dbField.split('.') as (keyof Business)[];
+                                const businessParent = business[parent] as any;
+                                if (businessParent && businessParent[child] === paymentValue) isMatch = true;
+                            } else {
+                                const businessValue = business[dbField as keyof Business];
+                                if (businessValue && String(businessValue).toLowerCase() === String(paymentValue).toLowerCase()) isMatch = true;
+                            }
                         }
 
-                        if (isMatch) {
-                            score += fieldScore;
-                            if (!reasons.some(r => r.field === key)) reasons.push({ field: key, score: fieldScore });
-                        }
+                        scoreBreakdown.push({
+                            field: key,
+                            value: paymentValue,
+                            weight: fieldScore,
+                            matched: isMatch
+                        });
                     }
                 }
 
-                // NEW: Date Proximity Scoring
+                // Add Date Proximity scoring to the breakdown
                 if (campaign.mailed_on) {
                     const mailDate = new Date(campaign.mailed_on);
                     const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
-                    if (diffDays >= 0 && diffDays <= 60) { // If payment is within 60 days after mail date
-                        const proximityScore = 50;
-                        score += proximityScore;
-                        if (!reasons.some(r => r.field === 'Recent Mailing')) reasons.push({ field: 'Recent Mailing', score: proximityScore });
+                    if (diffDays >= 0 && diffDays <= 60) {
+                        scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: 50, matched: true });
                     }
+                } else if (isEarlyPayment) {
+                    scoreBreakdown.push({ field: 'Assumed Legacy', value: true, weight: 25, matched: true });
                 }
 
-                if (score > 0) {
+                const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+
+                if (finalScore > 0) {
                     campaignLevelMatches.push({
                         businessId: business._id.toHexString(),
                         name: business.name || null,
@@ -115,11 +127,12 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                         address: business.address?.full_address || null,
                         email: business.contact?.email || null,
                         public_id: business.public_id || null,
-                        matchScore: score,
-                        matchReason: `Matched on: ${reasons.map(r => `${r.field} (${r.score})`).join(', ')}`,
+                        matchScore: finalScore,
+                        matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
                         linkedPaymentsCount: linkedPaymentsCount,
                         campaignPinCode: campaign.pin_code,
                         campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
+                        scoreBreakdown: scoreBreakdown, // Add the detailed breakdown to the response
                     });
                 }
             }
@@ -137,13 +150,12 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
 /**
  * POST /api/v1/reconcile-payment
  * Confirms a match, saves a new reconciled payment document, and updates Bubble.
- * Now accepts a 'pincode' to specify which campaign is being reconciled.
  */
 router.post('/reconcile-payment',
     [
         body('paymentId').isString().notEmpty(),
         body('businessId').isString().notEmpty(),
-        body('pincode').isString().notEmpty(), // Added pincode for specific campaign reconciliation
+        body('pincode').isString().notEmpty(),
     ],
     async (req: Request, res: Response) => {
         const errors = validationResult(req);
@@ -158,7 +170,7 @@ router.post('/reconcile-payment',
             return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
         }
 
-        const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`; // Corrected to singular 'payment'
+        const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
         try {
             const db = getDb();
 
@@ -183,7 +195,7 @@ router.post('/reconcile-payment',
                 campaign_id: campaignId || null,
                 brand_id: paymentData.brand || null,
                 brand: businessDoc.address?.state_name || null,
-                mailer_code: pincode, // Use the specific pincode from the request
+                mailer_code: pincode,
                 payment_amount: paymentData.payment_amount || 0,
                 payment_method: paymentData.payment_type || null,
                 payment_date: paymentData['Date Received'] ? new Date(paymentData['Date Received']) : null,
@@ -210,7 +222,7 @@ router.post('/reconcile-payment',
             await paymentsCollection.insertOne(newPaymentDoc);
             console.log(`Successfully saved reconciled payment for business ${businessId}`);
 
-            const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`; // Corrected to singular 'payment'
+            const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
             const patchResponse = await fetch(bubblePatchApiUrl, {
                 method: 'PATCH',
                 headers: {
@@ -246,7 +258,7 @@ router.post('/match-by-id',
         if (!apiKey || !appUrl) {
             return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
         }
-        const bubbleApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`; // Corrected to singular 'payment'
+        const bubbleApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
         try {
             const bubbleResponse = await fetch(bubbleApiUrl, {
                 headers: { 'Authorization': `Bearer ${apiKey}` }
