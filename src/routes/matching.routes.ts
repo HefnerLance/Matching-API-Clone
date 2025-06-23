@@ -46,11 +46,20 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
             let condition: any = {};
 
             switch (queryType) {
-                case 'exact': condition[dbField] = value; break;
-                case 'regex': condition[dbField] = { $regex: value, $options: 'i' }; break;
-                case 'regex-normalized': condition[dbField] = { $regex: normalizeWebsite(value), $options: 'i' }; break;
-                case 'regex-digits': condition[dbField] = { $regex: value.replace(/\D/g, '') }; break;
-                case 'exact-in-array': condition[dbField] = value; break;
+                // CORRECTED: 'exact' and 'exact-in-array' now perform case-insensitive regex searches.
+                case 'exact':
+                case 'exact-in-array':
+                    condition[dbField] = { $regex: `^${value}$`, $options: 'i' };
+                    break;
+                case 'regex':
+                    condition[dbField] = { $regex: value, $options: 'i' };
+                    break;
+                case 'regex-normalized':
+                    condition[dbField] = { $regex: normalizeWebsite(value), $options: 'i' };
+                    break;
+                case 'regex-digits':
+                    condition[dbField] = { $regex: value.replace(/\D/g, '') };
+                    break;
             }
             queryConditions.push(condition);
         }
@@ -99,14 +108,16 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     let isMatch = false;
 
                     if (paymentValue) {
-                        if (dbField === 'campaign_list.pin_code' && campaign.pin_code === paymentValue) isMatch = true;
-                        else if (dbField.includes('.')) {
+                        const pvLower = String(paymentValue).toLowerCase();
+                        if (dbField === 'campaign_list.pin_code') {
+                           if (campaign.pin_code.toLowerCase() === pvLower) isMatch = true;
+                        } else if (dbField.includes('.')) {
                             const [parent, child] = dbField.split('.') as (keyof Business)[];
                             const businessParent = business[parent] as any;
-                            if (businessParent && businessParent[child] === paymentValue) isMatch = true;
+                            if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
                         } else {
                             const businessValue = business[dbField as keyof Business];
-                            if (businessValue && String(businessValue).toLowerCase() === String(paymentValue).toLowerCase()) isMatch = true;
+                            if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
                         }
                     }
 
