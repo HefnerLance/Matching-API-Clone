@@ -1,4 +1,4 @@
-// =================================================================
+/ =================================================================
 // ==== 7. FILE: src/routes/matching.routes.ts =====================
 // =================================================================
 import { Router, Request, Response } from 'express';
@@ -82,35 +82,93 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
 
     for (const business of matches) {
-        if (!business.campaign_list || business.campaign_list.length === 0) {
-            console.log(`Skipping business '${business.name}' as it has no campaign_list.`);
-            continue;
-        }
-
         const linkedPaymentsCount = await db.collection('payments').countDocuments({ business_id: business.business_id });
 
-        const allCampaignMailDates = business.campaign_list
-            .map(c => c.mailed_on ? new Date(c.mailed_on).getTime() : null)
-            .filter((d): d is number => d !== null);
+        if (business.campaign_list && business.campaign_list.length > 0) {
+            // This business has campaigns, so we process each one
+            const allCampaignMailDates = business.campaign_list
+                .map(c => c.mailed_on ? new Date(c.mailed_on).getTime() : null)
+                .filter((d): d is number => d !== null);
 
-        const isEarlyPayment = allCampaignMailDates.length > 0 && paymentDate.getTime() < Math.min(...allCampaignMailDates);
+            const isEarlyPayment = allCampaignMailDates.length > 0 && paymentDate.getTime() < Math.min(...allCampaignMailDates);
 
-        for (const campaign of business.campaign_list) {
+            for (const campaign of business.campaign_list) {
+                let scoreBreakdown: ScoreBreakdownItem[] = [];
 
-            let scoreBreakdown: ScoreBreakdownItem[] = [];
+                // Build the score breakdown for each possible field
+                for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
+                    const mapping = fieldMapping[key];
+                    if (mapping) {
+                        const [dbField, , fieldScore] = mapping;
+                        const paymentValue = paymentData[key];
+                        let isMatch = false;
 
-            // Build the score breakdown for each possible field
-            for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
+                        if (paymentValue) {
+                            const pvLower = String(paymentValue).toLowerCase();
+                            if (dbField === 'campaign_list.pin_code' && campaign.pin_code.toLowerCase() === pvLower) isMatch = true;
+                            else if (dbField.includes('.')) {
+                                const [parent, child] = dbField.split('.') as (keyof Business)[];
+                                const businessParent = business[parent] as any;
+                                if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+                            } else {
+                                const businessValue = business[dbField as keyof Business];
+                                if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
+                            }
+                        }
+
+                        scoreBreakdown.push({ field: key, value: paymentValue, weight: fieldScore, matched: isMatch });
+                    }
+                }
+
+                // Add Date Proximity scoring and penalties to the breakdown
+                if (campaign.mailed_on) {
+                    const mailDate = new Date(campaign.mailed_on);
+                    const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
+
+                    if (diffDays >= 0 && diffDays <= 60) {
+                        scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: 50, matched: true });
+                    } else if (diffDays < 0) {
+                        scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: -100, matched: true });
+                    }
+                } else if (isEarlyPayment) {
+                    scoreBreakdown.push({ field: 'Assumed Legacy', value: true, weight: 25, matched: true });
+                }
+
+                const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+
+                if (finalScore > 0) {
+                    campaignLevelMatches.push({
+                        businessId: business._id.toHexString(),
+                        name: business.name || null,
+                        website: business.website || null,
+                        address: business.address?.full_address || null,
+                        email: business.contact?.email || null,
+                        public_id: business.public_id || null,
+                        matchScore: finalScore,
+                        matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+                        linkedPaymentsCount: linkedPaymentsCount,
+                        campaignPinCode: campaign.pin_code,
+                        campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
+                        scoreBreakdown: scoreBreakdown,
+                    });
+                }
+            }
+        } else {
+            // Handle businesses with no campaign_list. Create one direct match.
+            console.log(`Business '${business.name}' has no campaign_list. Creating a direct business-level match.`);
+            let score = 0;
+            let reasons: { field: string, score: number }[] = [];
+
+            for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
                 const mapping = fieldMapping[key];
-                if (mapping) {
+                if (paymentData[key] && mapping) {
                     const [dbField, , fieldScore] = mapping;
-                    const paymentValue = paymentData[key];
-                    let isMatch = false;
+                    const paymentValue = String(paymentData[key]!);
 
-                    if (paymentValue) {
-                        const pvLower = String(paymentValue).toLowerCase();
-                        if (dbField === 'campaign_list.pin_code' && campaign.pin_code.toLowerCase() === pvLower) isMatch = true;
-                        else if (dbField.includes('.')) {
+                    if (dbField !== 'campaign_list.pin_code') {
+                        let isMatch = false;
+                        const pvLower = paymentValue.toLowerCase();
+                        if (dbField.includes('.')) {
                             const [parent, child] = dbField.split('.') as (keyof Business)[];
                             const businessParent = business[parent] as any;
                             if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
@@ -118,47 +176,29 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                             const businessValue = business[dbField as keyof Business];
                             if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
                         }
+
+                        if (isMatch) {
+                            score += fieldScore;
+                            if (!reasons.some(r => r.field === key)) reasons.push({ field: key, score: fieldScore });
+                        }
                     }
-
-                    scoreBreakdown.push({
-                        field: key,
-                        value: paymentValue,
-                        weight: fieldScore,
-                        matched: isMatch
-                    });
                 }
             }
 
-            // Add Date Proximity scoring and penalties to the breakdown
-            if (campaign.mailed_on) {
-                const mailDate = new Date(campaign.mailed_on);
-                const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
-
-                if (diffDays >= 0 && diffDays <= 60) {
-                    scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: 50, matched: true });
-                } else if (diffDays < 0) {
-                    scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: -100, matched: true });
-                }
-            } else if (isEarlyPayment) {
-                scoreBreakdown.push({ field: 'Assumed Legacy', value: true, weight: 25, matched: true });
-            }
-
-            const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
-
-            if (finalScore > 0) {
-                campaignLevelMatches.push({
+            if (score > 0) {
+                 campaignLevelMatches.push({
                     businessId: business._id.toHexString(),
                     name: business.name || null,
                     website: business.website || null,
                     address: business.address?.full_address || null,
                     email: business.contact?.email || null,
                     public_id: business.public_id || null,
-                    matchScore: finalScore,
-                    matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+                    matchScore: score,
+                    matchReason: `Direct Match on: ${reasons.map(r => `${r.field} (${r.score})`).join(', ')}`,
                     linkedPaymentsCount: linkedPaymentsCount,
-                    campaignPinCode: campaign.pin_code,
-                    campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
-                    scoreBreakdown: scoreBreakdown,
+                    campaignPinCode: "N/A - Direct Match",
+                    campaignMailDate: null,
+                    scoreBreakdown: [],
                 });
             }
         }
