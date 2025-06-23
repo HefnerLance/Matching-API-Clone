@@ -158,7 +158,7 @@ router.post('/reconcile-payment',
             return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
         }
 
-        const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`; // Corrected to singular 'payment'
+        const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`; // Corrected to singular 'payment'
         try {
             const db = getDb();
 
