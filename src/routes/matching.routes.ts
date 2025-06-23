@@ -12,8 +12,6 @@ import { ObjectId } from 'mongodb';
 const router = Router();
 
 // --- Configuration for Dynamic Field Matching ---
-// CORRECTED: This object's keys now perfectly match the properties defined
-// in the UnlinkedPayment interface in types.ts.
 const fieldMapping: { [key in keyof UnlinkedPayment]?: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
     'Website':          ['website', 'regex-normalized', 40],
     'Email':            ['contact.email', 'exact', 50],
@@ -63,7 +61,13 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
 
     let campaignLevelMatches: PotentialMatch[] = [];
 
-    const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
+    // Use 'Date Received', fallback to 'Created Date', then to current date.
+    const paymentDate = paymentData['Date Received']
+      ? new Date(paymentData['Date Received'])
+      : paymentData['Created Date']
+        ? new Date(paymentData['Created Date'])
+        : new Date();
+    console.log(`Using payment/reconciliation date for scoring: ${paymentDate.toISOString()}`);
 
     for (const business of matches) {
         const linkedPaymentsCount = await db.collection('payments').countDocuments({ business_id: business.business_id });
@@ -98,7 +102,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     }
                 }
 
-                // NEW: Date Proximity Scoring
+                // Date Proximity Scoring
                 if (campaign.mailed_on) {
                     const mailDate = new Date(campaign.mailed_on);
                     const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
@@ -139,13 +143,12 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
 /**
  * POST /api/v1/reconcile-payment
  * Confirms a match, saves a new reconciled payment document, and updates Bubble.
- * Now accepts a 'pincode' to specify which campaign is being reconciled.
  */
 router.post('/reconcile-payment',
   [
     body('paymentId').isString().notEmpty(),
     body('businessId').isString().notEmpty(),
-    body('pincode').isString().notEmpty(), // Added pincode for specific campaign reconciliation
+    body('pincode').isString().notEmpty(),
   ],
   async (req: Request, res: Response) => {
     const errors = validationResult(req);
@@ -185,7 +188,7 @@ router.post('/reconcile-payment',
           campaign_id: campaignId || null,
           brand_id: paymentData.brand || null,
           brand: businessDoc.address?.state_name || null,
-          mailer_code: pincode, // Use the specific pincode from the request
+          mailer_code: pincode,
           payment_amount: paymentData.payment_amount || 0,
           payment_method: paymentData.payment_type || null,
           payment_date: paymentData['Date Received'] ? new Date(paymentData['Date Received']) : null,
