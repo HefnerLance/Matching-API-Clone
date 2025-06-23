@@ -12,6 +12,8 @@ import { ObjectId } from 'mongodb';
 const router = Router();
 
 // --- Configuration for Dynamic Field Matching ---
+// CORRECTED: This object's keys now perfectly match the properties defined
+// in the UnlinkedPayment interface in types.ts.
 const fieldMapping: { [key in keyof UnlinkedPayment]?: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
     'Website':          ['website', 'regex-normalized', 40],
     'Email':            ['contact.email', 'exact', 50],
@@ -158,7 +160,7 @@ router.post('/reconcile-payment',
       return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
     }
 
-    const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`;
+    const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
     try {
       const db = getDb();
 
@@ -210,7 +212,7 @@ router.post('/reconcile-payment',
       await paymentsCollection.insertOne(newPaymentDoc);
       console.log(`Successfully saved reconciled payment for business ${businessId}`);
 
-      const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`;
+      const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
       const patchResponse = await fetch(bubblePatchApiUrl, {
           method: 'PATCH',
           headers: {
@@ -247,7 +249,7 @@ router.post('/match-by-id',
     if (!apiKey || !appUrl) {
         return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
     }
-    const bubbleApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`;
+    const bubbleApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
     try {
         const bubbleResponse = await fetch(bubbleApiUrl, {
             headers: { 'Authorization': `Bearer ${apiKey}` }
