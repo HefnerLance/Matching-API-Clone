@@ -1,36 +1,3 @@
-/*
- * =================================================================
- *
- * ACTION REQUIRED: Please update `src/types/index.ts` with the following changes.
- * This is necessary for the new `scoreBreakdown` feature to work.
- *
- * =================================================================
-
-// 1. Add this new interface to define the structure of a breakdown item
-export interface ScoreBreakdownItem {
-  field: string;
-  value: string | number | boolean | undefined;
-  weight: number;
-  matched: boolean;
-}
-
-// 2. Add the new `scoreBreakdown` property to the PotentialMatch interface
-export interface PotentialMatch {
-  businessId: string;
-  name: string | null;
-  website: string | null;
-  address: string | null;
-  email: string | null;
-  public_id: string | null;
-  matchScore: number;
-  matchReason: string;
-  linkedPaymentsCount: number;
-  campaignPinCode: string;
-  campaignMailDate: string | null;
-  scoreBreakdown: ScoreBreakdownItem[]; // <-- ADD THIS LINE
-}
-*/
-
 // =================================================================
 // ==== 7. FILE: src/routes/matching.routes.ts =====================
 // =================================================================
@@ -58,6 +25,15 @@ const normalizeWebsite = (url: string): string => {
 };
 
 const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<PotentialMatch[]> => {
+    // --- NEW: Derive public_id from pincode if not present ---
+    if (paymentData.pincode && !paymentData['Public business id']) {
+        const parts = paymentData.pincode.split('-');
+        if (parts.length === 2) {
+            paymentData['Public business id'] = parts[1];
+            console.log(`Derived Public business id '${parts[1]}' from pincode.`);
+        }
+    }
+
     const db = getDb();
     const businessesCollection = db.collection<Business>('business');
     const queryConditions: any[] = [];
@@ -97,7 +73,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
 
     for (const business of matches) {
-        // SAFETY CHECK: If a business has no campaign list, skip it to prevent a crash.
         if (!business.campaign_list || business.campaign_list.length === 0) {
             console.log(`Skipping business '${business.name}' as it has no campaign_list.`);
             continue;
@@ -170,7 +145,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     linkedPaymentsCount: linkedPaymentsCount,
                     campaignPinCode: campaign.pin_code,
                     campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
-                    scoreBreakdown: scoreBreakdown, // Add the detailed breakdown to the response
+                    scoreBreakdown: scoreBreakdown,
                 });
             }
         }
