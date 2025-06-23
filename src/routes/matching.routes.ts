@@ -210,7 +210,7 @@ router.post('/reconcile-payment',
             await paymentsCollection.insertOne(newPaymentDoc);
             console.log(`Successfully saved reconciled payment for business ${businessId}`);
 
-            const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`; // Corrected to singular 'payment'
+            const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`; // Corrected to singular 'payment'
             const patchResponse = await fetch(bubblePatchApiUrl, {
                 method: 'PATCH',
                 headers: {
@@ -246,7 +246,7 @@ router.post('/match-by-id',
         if (!apiKey || !appUrl) {
             return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
         }
-        const bubbleApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`; // Corrected to singular 'payment'
+        const bubbleApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`; // Corrected to singular 'payment'
         try {
             const bubbleResponse = await fetch(bubbleApiUrl, {
                 headers: { 'Authorization': `Bearer ${apiKey}` }

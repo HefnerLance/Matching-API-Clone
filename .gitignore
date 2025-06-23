@@ -172,3 +172,7 @@ build
 
 #
 # End of https://www.toptal.com/developers/gitignore/api/node,typescript,dotenv
+business.json
+campaign.json
+dnc.json
+payment.json
