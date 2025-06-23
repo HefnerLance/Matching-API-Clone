@@ -130,12 +130,16 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                 }
             }
 
-            // Add Date Proximity scoring to the breakdown
+            // Add Date Proximity scoring and penalties to the breakdown
             if (campaign.mailed_on) {
                 const mailDate = new Date(campaign.mailed_on);
                 const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
+
                 if (diffDays >= 0 && diffDays <= 60) {
                     scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: 50, matched: true });
+                } else if (diffDays < 0) {
+                    // NEW: Penalty for campaigns mailed in the future
+                    scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: -100, matched: true });
                 }
             } else if (isEarlyPayment) {
                 scoreBreakdown.push({ field: 'Assumed Legacy', value: true, weight: 25, matched: true });
@@ -143,6 +147,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
 
             const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
+            // We only want to see matches with a positive score
             if (finalScore > 0) {
                 campaignLevelMatches.push({
                     businessId: business._id.toHexString(),
