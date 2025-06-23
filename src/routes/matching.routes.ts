@@ -13,15 +13,15 @@ const router = Router();
 
 // --- Configuration for Dynamic Field Matching ---
 const fieldMapping: { [key in keyof UnlinkedPayment]?: [string, 'regex' | 'exact' | 'regex-normalized' | 'regex-digits' | 'exact-in-array', number] } = {
-    'Website':          ['website', 'regex-normalized', 40],
-    'Email':            ['contact.email', 'exact', 50],
-    'pincode':          ['campaign_list.pin_code', 'exact-in-array', 100],
+    'Website': ['website', 'regex-normalized', 40],
+    'Email': ['contact.email', 'exact', 50],
+    'pincode': ['campaign_list.pin_code', 'exact-in-array', 100],
     'Public business id': ['public_id', 'exact', 80],
 };
 
 const normalizeWebsite = (url: string): string => {
-  if (!url) return '';
-  return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
+    if (!url) return '';
+    return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
 };
 
 const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<PotentialMatch[]> => {
@@ -30,21 +30,21 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     const queryConditions: any[] = [];
 
     for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
-      const mapping = fieldMapping[key];
-      if (paymentData[key] && mapping) {
-        const [dbField, queryType] = mapping;
-        const value = String(paymentData[key]!);
-        let condition: any = {};
+        const mapping = fieldMapping[key];
+        if (paymentData[key] && mapping) {
+            const [dbField, queryType] = mapping;
+            const value = String(paymentData[key]!);
+            let condition: any = {};
 
-        switch (queryType) {
-          case 'exact': condition[dbField] = value; break;
-          case 'regex': condition[dbField] = { $regex: value, $options: 'i' }; break;
-          case 'regex-normalized': condition[dbField] = { $regex: normalizeWebsite(value), $options: 'i' }; break;
-          case 'regex-digits': condition[dbField] = { $regex: value.replace(/\D/g, '') }; break;
-          case 'exact-in-array': condition[dbField] = value; break;
+            switch (queryType) {
+                case 'exact': condition[dbField] = value; break;
+                case 'regex': condition[dbField] = { $regex: value, $options: 'i' }; break;
+                case 'regex-normalized': condition[dbField] = { $regex: normalizeWebsite(value), $options: 'i' }; break;
+                case 'regex-digits': condition[dbField] = { $regex: value.replace(/\D/g, '') }; break;
+                case 'exact-in-array': condition[dbField] = value; break;
+            }
+            queryConditions.push(condition);
         }
-        queryConditions.push(condition);
-      }
     }
 
     if (queryConditions.length === 0) return [];
@@ -140,223 +140,127 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
  * Now accepts a 'pincode' to specify which campaign is being reconciled.
  */
 router.post('/reconcile-payment',
-  [
-    body('paymentId').isString().notEmpty(),
-    body('businessId').isString().notEmpty(),
-    body('pincode').isString().notEmpty(), // Added pincode for specific campaign reconciliation
-  ],
-  async (req: Request, res: Response) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
+    [
+        body('paymentId').isString().notEmpty(),
+        body('businessId').isString().notEmpty(),
+        body('pincode').isString().notEmpty(), // Added pincode for specific campaign reconciliation
+    ],
+    async (req: Request, res: Response) => {
+        const errors = validationResult(req);
+        if (!errors.isEmpty()) {
+            return res.status(400).json({ errors: errors.array() });
+        }
 
-    const { paymentId, businessId, pincode } = req.body;
-    const { apiKey, appUrl } = config.bubble;
+        const { paymentId, businessId, pincode } = req.body;
+        const { apiKey, appUrl } = config.bubble;
 
-    if (!apiKey || !appUrl) {
-      return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
-    }
+        if (!apiKey || !appUrl) {
+            return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
+        }
 
-    const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
-    try {
-      const db = getDb();
+        const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`; // Corrected to singular 'payment'
+        try {
+            const db = getDb();
 
-      const bubbleResponse = await fetch(bubbleGetApiUrl, {
-        headers: { 'Authorization': `Bearer ${apiKey}` }
-      });
-      if (!bubbleResponse.ok) throw new Error('Failed to fetch payment from Bubble.');
-      const bubbleData = await bubbleResponse.json();
-      const paymentData = bubbleData.response as UnlinkedPayment;
+            const bubbleResponse = await fetch(bubbleGetApiUrl, {
+                headers: { 'Authorization': `Bearer ${apiKey}` }
+            });
+            if (!bubbleResponse.ok) throw new Error('Failed to fetch payment from Bubble.');
+            const bubbleData = await bubbleResponse.json();
+            const paymentData = bubbleData.response as UnlinkedPayment;
 
-      const businessCollection = db.collection<Business>('business');
-      const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
-      if (!businessDoc) throw new Error('Business to reconcile not found in database.');
+            const businessCollection = db.collection<Business>('business');
+            const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
+            if (!businessDoc) throw new Error('Business to reconcile not found in database.');
 
-      const campaign = businessDoc.campaign_list.find(c => c.pin_code === pincode);
-      const campaignId = campaign ? campaign.pin_code.split('-')[0] : paymentData['campaign-unique-id'];
+            const campaign = businessDoc.campaign_list.find(c => c.pin_code === pincode);
+            const campaignId = campaign ? campaign.pin_code.split('-')[0] : paymentData['campaign-unique-id'];
 
-      const paymentsCollection = db.collection('payments');
-      const newPaymentDoc = {
-          payment_id: paymentData._id,
-          business_id: businessDoc.business_id || null,
-          campaign_id: campaignId || null,
-          brand_id: paymentData.brand || null,
-          brand: businessDoc.address?.state_name || null,
-          mailer_code: pincode, // Use the specific pincode from the request
-          payment_amount: paymentData.payment_amount || 0,
-          payment_method: paymentData.payment_type || null,
-          payment_date: paymentData['Date Received'] ? new Date(paymentData['Date Received']) : null,
-          transaction_id: paymentData.ChargeID || null,
-          status: 'completed',
-          billing_details: {
-              email: paymentData.Email || null,
-              first_name: null,
-              last_name: null,
-              company_name: businessDoc.name || null,
-              billing_address: {
-                  street: paymentData['billing address'] || null,
-                  city: paymentData['billing city'] || null,
-                  state: paymentData['billing state'] || null,
-                  zipCode: paymentData['billing zip'] || null,
-                  country: "US",
-              }
-          },
-          created_at: paymentData['Created Date'] ? new Date(paymentData['Created Date']) : null,
-          updated_at: new Date(),
-          public_id: paymentData['Public business id'] || null,
-      };
+            const paymentsCollection = db.collection('payments');
+            const newPaymentDoc = {
+                payment_id: paymentData._id,
+                business_id: businessDoc.business_id || null,
+                campaign_id: campaignId || null,
+                brand_id: paymentData.brand || null,
+                brand: businessDoc.address?.state_name || null,
+                mailer_code: pincode, // Use the specific pincode from the request
+                payment_amount: paymentData.payment_amount || 0,
+                payment_method: paymentData.payment_type || null,
+                payment_date: paymentData['Date Received'] ? new Date(paymentData['Date Received']) : null,
+                transaction_id: paymentData.ChargeID || null,
+                status: 'completed',
+                billing_details: {
+                    email: paymentData.Email || null,
+                    first_name: null,
+                    last_name: null,
+                    company_name: businessDoc.name || null,
+                    billing_address: {
+                        street: paymentData['billing address'] || null,
+                        city: paymentData['billing city'] || null,
+                        state: paymentData['billing state'] || null,
+                        zipCode: paymentData['billing zip'] || null,
+                        country: "US",
+                    }
+                },
+                created_at: paymentData['Created Date'] ? new Date(paymentData['Created Date']) : null,
+                updated_at: new Date(),
+                public_id: paymentData['Public business id'] || null,
+            };
 
-      await paymentsCollection.insertOne(newPaymentDoc);
-      console.log(`Successfully saved reconciled payment for business ${businessId}`);
+            await paymentsCollection.insertOne(newPaymentDoc);
+            console.log(`Successfully saved reconciled payment for business ${businessId}`);
 
-      const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
-      const patchResponse = await fetch(bubblePatchApiUrl, {
-          method: 'PATCH',
-          headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ reconciled: true }),
-      });
+            const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`; // Corrected to singular 'payment'
+            const patchResponse = await fetch(bubblePatchApiUrl, {
+                method: 'PATCH',
+                headers: {
+                    'Authorization': `Bearer ${apiKey}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ reconciled: true }),
+            });
 
-      if (!patchResponse.ok) {
-          console.error('Failed to PATCH Bubble payment:', await patchResponse.text());
-      } else {
-          console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble.`);
-      }
+            if (!patchResponse.ok) {
+                console.error('Failed to PATCH Bubble payment:', await patchResponse.text());
+            } else {
+                console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble.`);
+            }
 
-      res.status(200).json({ message: 'Payment successfully reconciled.' });
+            res.status(200).json({ message: 'Payment successfully reconciled.' });
 
-    } catch (error) {
-        console.error('Error in /reconcile-payment route:', error);
-        res.status(500).json({ error: 'An internal server error occurred during reconciliation.' });
-    }
-});
-
-/**
- * POST /api/v1/reconcile-payment
- * Confirms a match, saves a new reconciled payment document, and updates Bubble.
- */
-router.post('/reconcile-payment',
-  [
-    body('paymentId').isString().notEmpty(),
-    body('businessId').isString().notEmpty(),
-  ],
-  async (req: Request, res: Response) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { paymentId, businessId } = req.body;
-    const { apiKey, appUrl } = config.bubble;
-
-    if (!apiKey || !appUrl) {
-      return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
-    }
-
-    const bubbleGetApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
-    try {
-      const db = getDb();
-
-      const bubbleResponse = await fetch(bubbleGetApiUrl, {
-        headers: { 'Authorization': `Bearer ${apiKey}` }
-      });
-      if (!bubbleResponse.ok) throw new Error('Failed to fetch payment from Bubble.');
-      const bubbleData = await bubbleResponse.json();
-      const paymentData = bubbleData.response as UnlinkedPayment;
-
-      const businessCollection = db.collection<Business>('business');
-      const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
-      if (!businessDoc) throw new Error('Business to reconcile not found in database.');
-
-      const paymentsCollection = db.collection('payments');
-      const newPaymentDoc = {
-          payment_id: paymentData._id,
-          business_id: businessDoc.business_id || null,
-          campaign_id: paymentData['campaign-unique-id'] || null,
-          brand_id: paymentData.brand || null,
-          brand: businessDoc.address?.state_name || null,
-          mailer_code: paymentData.pincode || null,
-          payment_amount: paymentData.payment_amount || 0,
-          payment_method: paymentData.payment_type || null,
-          payment_date: paymentData['Date Received'] ? new Date(paymentData['Date Received']) : null,
-          transaction_id: paymentData.ChargeID || null,
-          status: 'completed',
-          billing_details: {
-              email: paymentData.Email || null,
-              first_name: null,
-              last_name: null,
-              company_name: businessDoc.name || null,
-              billing_address: {
-                  street: paymentData['billing address'] || null,
-                  city: paymentData['billing city'] || null,
-                  state: paymentData['billing state'] || null,
-                  zipCode: paymentData['billing zip'] || null,
-                  country: "US",
-              }
-          },
-          created_at: paymentData['Created Date'] ? new Date(paymentData['Created Date']) : null,
-          updated_at: new Date(),
-          public_id: paymentData['Public business id'] || null,
-      };
-
-      await paymentsCollection.insertOne(newPaymentDoc);
-      console.log(`Successfully saved reconciled payment for business ${businessId}`);
-
-      const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
-      const patchResponse = await fetch(bubblePatchApiUrl, {
-          method: 'PATCH',
-          headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ reconciled: true }),
-      });
-
-      if (!patchResponse.ok) {
-          console.error('Failed to PATCH Bubble payment:', await patchResponse.text());
-      } else {
-          console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble.`);
-      }
-
-      res.status(200).json({ message: 'Payment successfully reconciled.' });
-
-    } catch (error) {
-        console.error('Error in /reconcile-payment route:', error);
-        res.status(500).json({ error: 'An internal server error occurred during reconciliation.' });
-    }
-});
-
+        } catch (error) {
+            console.error('Error in /reconcile-payment route:', error);
+            res.status(500).json({ error: 'An internal server error occurred during reconciliation.' });
+        }
+    });
 
 /**
  * POST /api/v1/match-by-id
  * Finds matches by fetching the payment object directly from Bubble's Data API.
  */
 router.post('/match-by-id',
-  [ body('paymentId').isString().notEmpty() ],
-  async (req: Request, res: Response) => {
-    const { paymentId } = req.body;
-    const { apiKey, appUrl } = config.bubble;
-    if (!apiKey || !appUrl) {
-        return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
-    }
-    const bubbleApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
-    try {
-        const bubbleResponse = await fetch(bubbleApiUrl, {
-            headers: { 'Authorization': `Bearer ${apiKey}` }
-        });
-        if (!bubbleResponse.ok) throw new Error(await bubbleResponse.text());
-        const data = await bubbleResponse.json();
-        const paymentData = data.response as UnlinkedPayment;
-        const potentialMatches = await findAndScoreMatches(paymentData);
-        res.status(200).json({ potentialMatches });
-    } catch (error) {
-        console.error('Error in /match-by-id route:', error);
-        res.status(500).json({ error: 'An internal server error occurred.' });
-    }
-});
+    [body('paymentId').isString().notEmpty()],
+    async (req: Request, res: Response) => {
+        const { paymentId } = req.body;
+        const { apiKey, appUrl } = config.bubble;
+        if (!apiKey || !appUrl) {
+            return res.status(500).json({ error: 'Bubble API configuration is missing on the server.' });
+        }
+        const bubbleApiUrl = `${appUrl}/api/1.1/obj/payment/${paymentId}`; // Corrected to singular 'payment'
+        try {
+            const bubbleResponse = await fetch(bubbleApiUrl, {
+                headers: { 'Authorization': `Bearer ${apiKey}` }
+            });
+            if (!bubbleResponse.ok) throw new Error(await bubbleResponse.text());
+            const data = await bubbleResponse.json();
+            const paymentData = data.response as UnlinkedPayment;
+            const potentialMatches = await findAndScoreMatches(paymentData);
+            res.status(200).json({ potentialMatches });
+        } catch (error) {
+            console.error('Error in /match-by-id route:', error);
+            res.status(500).json({ error: 'An internal server error occurred.' });
+        }
+    });
 
 
 /**
@@ -364,18 +268,18 @@ router.post('/match-by-id',
  * Finds potential business matches for a given set of fields.
  */
 router.post(
-  '/match-business',
-  async (req: Request, res: Response) => {
-    const paymentData: UnlinkedPayment = req.body;
-    try {
-      const potentialMatches = await findAndScoreMatches(paymentData);
-      res.status(200).json({ potentialMatches });
-    } catch (error)
-    {
-      console.error('Error in /match-business route:', error);
-      res.status(500).json({ error: 'An internal server error occurred.' });
+    '/match-business',
+    async (req: Request, res: Response) => {
+        const paymentData: UnlinkedPayment = req.body;
+        try {
+            const potentialMatches = await findAndScoreMatches(paymentData);
+            res.status(200).json({ potentialMatches });
+        } catch (error)
+        {
+            console.error('Error in /match-business route:', error);
+            res.status(500).json({ error: 'An internal server error occurred.' });
+        }
     }
-  }
 );
 
 export default router;
