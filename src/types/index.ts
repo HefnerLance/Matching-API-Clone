@@ -1,6 +1,7 @@
 import { ObjectId } from 'mongodb';
 
 // Represents the incoming data from Bubble for an unlinked payment.
+// This is based on the fields available in your Bubble 'payments' data type.
 export interface UnlinkedPayment {
   _id: string;
   pincode?: string;
@@ -27,7 +28,7 @@ export interface UnlinkedPayment {
   'Created Date'?: string;
 }
 
-// Represents the structure of a document in the 'business' collection
+// Represents the structure of the nested 'address' object in a business document.
 interface Address {
   street?: string;
   city?: string;
@@ -37,17 +38,20 @@ interface Address {
   full_address?: string;
 }
 
+// Represents the structure of the nested 'contact' object in a business document.
 interface Contact {
   phone?: string;
   email?: string;
 }
 
+// Represents the structure of a single campaign in the 'campaign_list' array.
 interface Campaign {
   pin_code: string;
   brand: string;
   mailed_on?: Date;
 }
 
+// Represents the main structure of a document in your 'business' collection.
 export interface Business {
   _id: ObjectId;
   name: string;
@@ -58,9 +62,18 @@ export interface Business {
   campaign_list: Campaign[];
   public_id?: string;
   google_id?: string;
+  active?: boolean;
 }
 
-// Represents a potential match returned by the API
+// Defines the structure of an item in the detailed score breakdown.
+export interface ScoreBreakdownItem {
+  field: string;
+  value: string | number | boolean | undefined;
+  weight: number;
+  matched: boolean;
+}
+
+// Represents a final potential match returned by the API to your Bubble UI.
 export interface PotentialMatch {
   businessId: string;
   name: string | null;
@@ -73,11 +86,5 @@ export interface PotentialMatch {
   linkedPaymentsCount: number;
   campaignPinCode: string;
   campaignMailDate: string | null;
-  scoreBreakdown: ScoreBreakdownItem[]; // <-- ADD THIS LINE
-}
-export interface ScoreBreakdownItem {
-  field: string;
-  value: string | number | boolean | undefined;
-  weight: number;
-  matched: boolean;
+  scoreBreakdown: ScoreBreakdownItem[];
 }
