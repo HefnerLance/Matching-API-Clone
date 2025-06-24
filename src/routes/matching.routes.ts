@@ -165,15 +165,15 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
         } else {
             // Handle businesses with no campaign_list.
             console.log(`Business '${business.name}' has no campaign_list. Creating a direct business-level match.`);
-            let score = 0;
-            let reasons: { field: string, score: number }[] = [];
+            let scoreBreakdown: ScoreBreakdownItem[] = [];
 
-            for (const key of Object.keys(paymentData) as Array<keyof UnlinkedPayment>) {
+            for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
                 const mapping = fieldMapping[key];
                 if (paymentData[key] && mapping) {
                     const [dbField, , fieldScore] = mapping;
                     const paymentValue = String(paymentData[key]!);
 
+                    // We only score direct business fields here
                     if (dbField !== 'campaign_list.pin_code') {
                         let isMatch = false;
                         const pvLower = paymentValue.toLowerCase();
@@ -186,15 +186,14 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                             if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
                         }
 
-                        if (isMatch) {
-                            score += fieldScore;
-                            if (!reasons.some(r => r.field === key)) reasons.push({ field: key, score: fieldScore });
-                        }
+                        scoreBreakdown.push({ field: key, value: paymentValue, weight: fieldScore, matched: isMatch });
                     }
                 }
             }
 
-            if (score > 0) {
+            const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+
+            if (finalScore > 0) {
                  campaignLevelMatches.push({
                     businessId: business._id.toHexString(),
                     name: business.name || null,
@@ -202,12 +201,12 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     address: business.address?.full_address || null,
                     email: business.contact?.email || null,
                     public_id: business.public_id || null,
-                    matchScore: score,
-                    matchReason: `Direct Match on: ${reasons.map(r => `${r.field} (${r.score})`).join(', ')}`,
+                    matchScore: finalScore,
+                    matchReason: `Direct Match on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
                     linkedPaymentsCount: linkedPaymentsCount,
                     campaignPinCode: "N/A - Direct Match",
                     campaignMailDate: null,
-                    scoreBreakdown: [],
+                    scoreBreakdown: scoreBreakdown, // Correctly including the breakdown now
                 });
             }
         }
@@ -239,7 +238,6 @@ router.post('/reconcile-payment',
 
         const { paymentId, businessId, pincode } = req.body;
 
-        // --- NEW: Validate the businessId before using it ---
         if (!ObjectId.isValid(businessId)) {
             return res.status(400).json({ error: `Invalid businessId format: ${businessId}` });
         }
