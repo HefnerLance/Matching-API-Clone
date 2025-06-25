@@ -162,7 +162,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     campaignPinCode: campaign.pin_code,
                     campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
                     scoreBreakdown: scoreBreakdown,
-                    paymentHistory: [] // Removed history
                 });
             }
         } else {
@@ -206,7 +205,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     campaignPinCode: "N/A - Direct Match",
                     campaignMailDate: null,
                     scoreBreakdown: scoreBreakdown,
-                    paymentHistory: [] // Removed history
                 });
             }
         }
