@@ -107,7 +107,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                         const paymentValue = paymentData[key];
                         let isMatch = false;
                         let matchWeight = fieldScore;
-                        let matchField = key;
+                        let matchField: string = key; // Use a generic string to allow custom labels
 
                         if (paymentValue) {
                             const pvLower = String(paymentValue).toLowerCase();
