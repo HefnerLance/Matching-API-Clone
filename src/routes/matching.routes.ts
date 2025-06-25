@@ -234,6 +234,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     campaignLevelMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
     console.log('----------------------------------------');
 
+    // Do not filter out negative scores, just sort them to the bottom
     campaignLevelMatches.sort((a, b) => b.matchScore - a.matchScore);
     return campaignLevelMatches;
 };
