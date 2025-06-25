@@ -145,22 +145,21 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
 
                 const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
-                if (finalScore > 0) {
-                    campaignLevelMatches.push({
-                        businessId: business._id.toHexString(),
-                        name: business.name || null,
-                        website: business.website || null,
-                        address: business.address?.full_address || null,
-                        email: business.contact?.email || null,
-                        public_id: business.public_id || null,
-                        matchScore: finalScore,
-                        matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
-                        linkedPaymentsCount: linkedPaymentsCount,
-                        campaignPinCode: campaign.pin_code,
-                        campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
-                        scoreBreakdown: scoreBreakdown,
-                    });
-                }
+                // Always add the match, even if the score is negative, to show the penalty.
+                campaignLevelMatches.push({
+                    businessId: business._id.toHexString(),
+                    name: business.name || null,
+                    website: business.website || null,
+                    address: business.address?.full_address || null,
+                    email: business.contact?.email || null,
+                    public_id: business.public_id || null,
+                    matchScore: finalScore,
+                    matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+                    linkedPaymentsCount: linkedPaymentsCount,
+                    campaignPinCode: campaign.pin_code,
+                    campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
+                    scoreBreakdown: scoreBreakdown,
+                });
             }
         } else {
             // Handle businesses with no campaign_list.
@@ -173,7 +172,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     const [dbField, , fieldScore] = mapping;
                     const paymentValue = String(paymentData[key]!);
 
-                    // We only score direct business fields here
                     if (dbField !== 'campaign_list.pin_code') {
                         let isMatch = false;
                         const pvLower = paymentValue.toLowerCase();
@@ -206,7 +204,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     linkedPaymentsCount: linkedPaymentsCount,
                     campaignPinCode: "N/A - Direct Match",
                     campaignMailDate: null,
-                    scoreBreakdown: scoreBreakdown, // Correctly including the breakdown now
+                    scoreBreakdown: scoreBreakdown,
                 });
             }
         }
@@ -216,18 +214,11 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     campaignLevelMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
     console.log('----------------------------------------');
 
+    // Sort by score, but do not filter out negative scores
     campaignLevelMatches.sort((a, b) => b.matchScore - a.matchScore);
     return campaignLevelMatches;
 };
 
-/**
- * POST /api/v1/reconcile-payment
- * Confirms a match, saves a new reconciled payment document, and updates Bubble.
- */
-/**
- * POST /api/v1/reconcile-payment
- * Confirms a match, saves a new reconciled payment document, and updates Bubble.
- */
 /**
  * POST /api/v1/reconcile-payment
  * Confirms a match, saves a new reconciled payment document, and updates Bubble.
@@ -314,7 +305,7 @@ router.post('/reconcile-payment',
             );
             console.log(`Successfully set 'active: true' for business ${businessId}`);
 
-            // --- Construct an enriched payload to update Bubble ---
+            // --- NEW: Construct an enriched payload to update Bubble ---
             const bubbleUpdatePayload: any = { reconciled: true };
             const updatedFields: string[] = [];
 
