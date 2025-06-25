@@ -228,6 +228,10 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
  * POST /api/v1/reconcile-payment
  * Confirms a match, saves a new reconciled payment document, and updates Bubble.
  */
+/**
+ * POST /api/v1/reconcile-payment
+ * Confirms a match, saves a new reconciled payment document, and updates Bubble.
+ */
 router.post('/reconcile-payment',
     [
         body('paymentId').isString().notEmpty(),
@@ -310,15 +314,29 @@ router.post('/reconcile-payment',
             );
             console.log(`Successfully set 'active: true' for business ${businessId}`);
 
-            // --- NEW: Construct an enriched payload to update Bubble ---
-            const bubbleUpdatePayload: any = {
-                reconciled: true,
-                pincode: pincode,
-                "Public business id": businessDoc.public_id || paymentData['Public business id'],
-                Website: businessDoc.website || paymentData.Website,
-                Email: businessDoc.contact?.email || paymentData.Email,
-                // Add any other fields from businessDoc you want to sync back to Bubble
+            // --- Construct an enriched payload to update Bubble ---
+            const bubbleUpdatePayload: any = { reconciled: true };
+            const updatedFields: string[] = [];
+
+            // Function to check and add updates
+            const addUpdate = (field: keyof UnlinkedPayment, dbValue: any) => {
+                if (dbValue && paymentData[field] !== dbValue) {
+                    bubbleUpdatePayload[field] = dbValue;
+                    updatedFields.push(String(field));
+                }
             };
+
+            // Correct fields that are mismatched or empty
+            addUpdate('pincode', pincode);
+            addUpdate('Public business id', businessDoc.public_id);
+            addUpdate('Website', businessDoc.website);
+            addUpdate('Email', businessDoc.contact?.email);
+            // You can add more fields to sync here, e.g., billing details
+            if (!paymentData['billing address'] && businessDoc.address.full_address) {
+                 addUpdate('billing address', businessDoc.address.full_address);
+            }
+
+            console.log("Payload being sent to Bubble:", JSON.stringify(bubbleUpdatePayload, null, 2));
 
             const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
             const patchResponse = await fetch(bubblePatchApiUrl, {
@@ -336,7 +354,10 @@ router.post('/reconcile-payment',
                 console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble and updated fields.`);
             }
 
-            res.status(200).json({ message: 'Payment successfully reconciled.' });
+            res.status(200).json({
+                message: 'Payment successfully reconciled.',
+                updatedFields: updatedFields // Return the list of updated fields
+            });
 
         } catch (error) {
             console.error('Error in /reconcile-payment route:', error);
