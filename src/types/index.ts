@@ -66,9 +66,10 @@ export interface Business {
 }
 
 // Defines the structure of an item in the detailed score breakdown.
+// CORRECTED: The 'field' is now a generic string to allow for descriptive labels.
 export interface ScoreBreakdownItem {
   field: string;
-  value: string | number | boolean | undefined;
+  value: any;
   weight: number;
   matched: boolean;
 }
@@ -87,4 +88,5 @@ export interface PotentialMatch {
   campaignPinCode: string;
   campaignMailDate: string | null;
   scoreBreakdown: ScoreBreakdownItem[];
+  paymentHistory: any[]; // CORRECTED: This was missing.
 }
