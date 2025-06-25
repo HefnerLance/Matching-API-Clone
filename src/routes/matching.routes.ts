@@ -224,6 +224,10 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
  * POST /api/v1/reconcile-payment
  * Confirms a match, saves a new reconciled payment document, and updates Bubble.
  */
+/**
+ * POST /api/v1/reconcile-payment
+ * Confirms a match, saves a new reconciled payment document, and updates Bubble.
+ */
 router.post('/reconcile-payment',
     [
         body('paymentId').isString().notEmpty(),
@@ -306,6 +310,16 @@ router.post('/reconcile-payment',
             );
             console.log(`Successfully set 'active: true' for business ${businessId}`);
 
+            // --- NEW: Construct an enriched payload to update Bubble ---
+            const bubbleUpdatePayload: any = {
+                reconciled: true,
+                pincode: pincode,
+                "Public business id": businessDoc.public_id || paymentData['Public business id'],
+                Website: businessDoc.website || paymentData.Website,
+                Email: businessDoc.contact?.email || paymentData.Email,
+                // Add any other fields from businessDoc you want to sync back to Bubble
+            };
+
             const bubblePatchApiUrl = `${appUrl}/api/1.1/obj/payments/${paymentId}`;
             const patchResponse = await fetch(bubblePatchApiUrl, {
                 method: 'PATCH',
@@ -313,13 +327,13 @@ router.post('/reconcile-payment',
                     'Authorization': `Bearer ${apiKey}`,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ reconciled: true }),
+                body: JSON.stringify(bubbleUpdatePayload),
             });
 
             if (!patchResponse.ok) {
                 console.error('Failed to PATCH Bubble payment:', await patchResponse.text());
             } else {
-                console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble.`);
+                console.log(`Successfully marked payment ${paymentId} as reconciled in Bubble and updated fields.`);
             }
 
             res.status(200).json({ message: 'Payment successfully reconciled.' });
