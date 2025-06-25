@@ -88,5 +88,5 @@ export interface PotentialMatch {
   campaignPinCode: string;
   campaignMailDate: string | null;
   scoreBreakdown: ScoreBreakdownItem[];
-  paymentHistory: any[]; // CORRECTED: This was missing.
+ // paymentHistory: any[]; // CORRECTED: This was missing.
 }

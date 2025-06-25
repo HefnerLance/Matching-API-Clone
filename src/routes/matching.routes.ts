@@ -1,12 +1,3 @@
-/*
- * =================================================================
- *
- * NOTE: The `types.ts` file associated with this routes file can be found
- * in the "Type Definitions (types.ts)" document.
- *
- * =================================================================
-*/
-
 // =================================================================
 // ==== 7. FILE: src/routes/matching.routes.ts =====================
 // =================================================================
@@ -98,12 +89,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     for (const business of matches) {
         const linkedPaymentsCount = await db.collection('payments').countDocuments({ business_id: business.business_id });
 
-        const paymentHistory = await db.collection('payments')
-            .find({ business_id: business.business_id })
-            .sort({ payment_date: -1 })
-            .limit(5)
-            .toArray();
-
         if (business.campaign_list && business.campaign_list.length > 0) {
             const allCampaignMailDates = business.campaign_list
                 .map(c => c.mailed_on ? new Date(c.mailed_on).getTime() : null)
@@ -177,37 +162,34 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     campaignPinCode: campaign.pin_code,
                     campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
                     scoreBreakdown: scoreBreakdown,
-                    paymentHistory: paymentHistory
+                    paymentHistory: [] // Removed history
                 });
             }
         } else {
-            // CORRECTED: Handle businesses with no campaign_list without skipping
-            console.log(`Business '${business.name}' has no campaign_list. Creating a direct business-level match.`);
+            // Handle businesses with no campaign_list.
             let scoreBreakdown: ScoreBreakdownItem[] = [];
-
             for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
-                const mapping = fieldMapping[key];
-                if (paymentData[key] && mapping) {
-                    const [dbField, , fieldScore] = mapping;
-                    const paymentValue = String(paymentData[key]!);
+                 const mapping = fieldMapping[key];
+                 if (paymentData[key] && mapping) {
+                     const [dbField, , fieldScore] = mapping;
+                     const paymentValue = String(paymentData[key]!);
 
-                    if (dbField !== 'campaign_list.pin_code') {
-                        let isMatch = false;
-                        const pvLower = paymentValue.toLowerCase();
-                        if (dbField.includes('.')) {
-                            const [parent, child] = dbField.split('.') as (keyof Business)[];
-                            const businessParent = business[parent] as any;
-                            if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
-                        } else {
-                            const businessValue = business[dbField as keyof Business];
-                            if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
-                        }
+                     if (dbField !== 'campaign_list.pin_code') {
+                         let isMatch = false;
+                         const pvLower = paymentValue.toLowerCase();
+                         if (dbField.includes('.')) {
+                             const [parent, child] = dbField.split('.') as (keyof Business)[];
+                             const businessParent = business[parent] as any;
+                             if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+                         } else {
+                             const businessValue = business[dbField as keyof Business];
+                             if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
+                         }
 
-                        scoreBreakdown.push({ field: key, value: paymentValue, weight: fieldScore, matched: isMatch });
-                    }
-                }
+                         scoreBreakdown.push({ field: key, value: paymentValue, weight: fieldScore, matched: isMatch });
+                     }
+                 }
             }
-
             const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
             if (finalScore > 0) {
@@ -224,7 +206,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     campaignPinCode: "N/A - Direct Match",
                     campaignMailDate: null,
                     scoreBreakdown: scoreBreakdown,
-                    paymentHistory: paymentHistory
+                    paymentHistory: [] // Removed history
                 });
             }
         }
@@ -421,4 +403,3 @@ router.post(
 );
 
 export default router;
-
