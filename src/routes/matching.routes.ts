@@ -33,8 +33,14 @@ const normalizeWebsite = (url: string): string => {
     return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
 };
 
+const normalizeRootDomain = (url: string): string => {
+    if (!url) return '';
+    const normalized = normalizeWebsite(url);
+    return normalized.replace(/\.(com|net|org|io|us|co|info|biz)$/, '');
+};
+
+
 const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<PotentialMatch[]> => {
-    // --- NEW: Derive public_id from pincode if not present ---
     if (paymentData.pincode && !paymentData['Public business id']) {
         const parts = paymentData.pincode.split('-');
         if (parts.length === 2) {
@@ -55,7 +61,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
             let condition: any = {};
 
             switch (queryType) {
-                // CORRECTED: 'exact' and 'exact-in-array' now perform case-insensitive regex searches.
                 case 'exact':
                 case 'exact-in-array':
                     condition[dbField] = { $regex: `^${value}$`, $options: 'i' };
@@ -64,7 +69,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                     condition[dbField] = { $regex: value, $options: 'i' };
                     break;
                 case 'regex-normalized':
-                    condition[dbField] = { $regex: normalizeWebsite(value), $options: 'i' };
+                    condition[dbField] = { $regex: normalizeRootDomain(value), $options: 'i' };
                     break;
                 case 'regex-digits':
                     condition[dbField] = { $regex: value.replace(/\D/g, '') };
@@ -91,39 +96,105 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
 
     for (const business of matches) {
-        if (!business.campaign_list || business.campaign_list.length === 0) {
-            console.log(`Skipping business '${business.name}' as it has no campaign_list.`);
-            continue;
-        }
-
         const linkedPaymentsCount = await db.collection('payments').countDocuments({ business_id: business.business_id });
 
-        const allCampaignMailDates = business.campaign_list
-            .map(c => c.mailed_on ? new Date(c.mailed_on).getTime() : null)
-            .filter((d): d is number => d !== null);
+        const paymentHistory = await db.collection('payments')
+            .find({ business_id: business.business_id })
+            .sort({ payment_date: -1 })
+            .limit(5)
+            .toArray();
 
-        const isEarlyPayment = allCampaignMailDates.length > 0 && paymentDate.getTime() < Math.min(...allCampaignMailDates);
+        if (business.campaign_list && business.campaign_list.length > 0) {
+            const allCampaignMailDates = business.campaign_list
+                .map(c => c.mailed_on ? new Date(c.mailed_on).getTime() : null)
+                .filter((d): d is number => d !== null);
 
-        for (const campaign of business.campaign_list) {
+            const isEarlyPayment = allCampaignMailDates.length > 0 && paymentDate.getTime() < Math.min(...allCampaignMailDates);
 
+            for (const campaign of business.campaign_list) {
+
+                let scoreBreakdown: ScoreBreakdownItem[] = [];
+
+                for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
+                    const mapping = fieldMapping[key];
+                    if (mapping) {
+                        const [dbField, queryType, fieldScore] = mapping;
+                        const paymentValue = paymentData[key];
+                        let isMatch = false;
+                        let matchWeight = fieldScore;
+                        let matchField = key;
+
+                        if (paymentValue) {
+                            const pvLower = String(paymentValue).toLowerCase();
+                            if (key === 'Website' && business.website) {
+                                const normalizedPaymentWebsite = normalizeWebsite(pvLower);
+                                const normalizedBusinessWebsite = normalizeWebsite(business.website);
+                                if (normalizedPaymentWebsite === normalizedBusinessWebsite) {
+                                    isMatch = true;
+                                    matchField = 'Website (Full)';
+                                } else if (normalizeRootDomain(pvLower) === normalizeRootDomain(business.website)) {
+                                    isMatch = true;
+                                    matchField = 'Website (Partial)';
+                                    matchWeight = 20;
+                                }
+                            } else if (dbField === 'campaign_list.pin_code' && campaign.pin_code.toLowerCase() === pvLower) {
+                                isMatch = true;
+                            } else if (dbField.includes('.')) {
+                                const [parent, child] = dbField.split('.') as (keyof Business)[];
+                                const businessParent = business[parent] as any;
+                                if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+                            } else {
+                                const businessValue = business[dbField as keyof Business];
+                                if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
+                            }
+                        }
+
+                        scoreBreakdown.push({ field: matchField, value: paymentValue, weight: matchWeight, matched: isMatch });
+                    }
+                }
+
+                if (campaign.mailed_on) {
+                    const mailDate = new Date(campaign.mailed_on);
+                    const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
+                    if (diffDays >= 0 && diffDays <= 60) scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: 50, matched: true });
+                    else if (diffDays < 0) scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: -100, matched: true });
+                } else if (isEarlyPayment) {
+                    scoreBreakdown.push({ field: 'Assumed Legacy', value: true, weight: 25, matched: true });
+                }
+
+                const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+
+                campaignLevelMatches.push({
+                    businessId: business._id.toHexString(),
+                    name: business.name || null,
+                    website: business.website || null,
+                    address: business.address?.full_address || null,
+                    email: business.contact?.email || null,
+                    public_id: business.public_id || null,
+                    matchScore: finalScore,
+                    matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+                    linkedPaymentsCount: linkedPaymentsCount,
+                    campaignPinCode: campaign.pin_code,
+                    campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
+                    scoreBreakdown: scoreBreakdown,
+                    paymentHistory: paymentHistory
+                });
+            }
+        } else {
+            // CORRECTED: Handle businesses with no campaign_list without skipping
+            console.log(`Business '${business.name}' has no campaign_list. Creating a direct business-level match.`);
             let scoreBreakdown: ScoreBreakdownItem[] = [];
 
-            // Build the score breakdown for each possible field
             for (const key of Object.keys(fieldMapping) as Array<keyof UnlinkedPayment>) {
                 const mapping = fieldMapping[key];
-                if (mapping) {
-                    const [dbField, queryType, fieldScore] = mapping;
-                    const paymentValue = paymentData[key];
-                    let isMatch = false;
+                if (paymentData[key] && mapping) {
+                    const [dbField, , fieldScore] = mapping;
+                    const paymentValue = String(paymentData[key]!);
 
-                    if (paymentValue) {
-                        const pvLower = String(paymentValue).toLowerCase();
-                        if (dbField === 'campaign_list.pin_code' && campaign.pin_code.toLowerCase() === pvLower) {
-                            isMatch = true;
-                        } else if (queryType === 'regex-normalized' && business.website) {
-                            // CORRECTED: Apply normalization during scoring for websites
-                            if (normalizeWebsite(business.website) === normalizeWebsite(String(paymentValue))) isMatch = true;
-                        } else if (dbField.includes('.')) {
+                    if (dbField !== 'campaign_list.pin_code') {
+                        let isMatch = false;
+                        const pvLower = paymentValue.toLowerCase();
+                        if (dbField.includes('.')) {
                             const [parent, child] = dbField.split('.') as (keyof Business)[];
                             const businessParent = business[parent] as any;
                             if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
@@ -131,43 +202,31 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                             const businessValue = business[dbField as keyof Business];
                             if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
                         }
+
+                        scoreBreakdown.push({ field: key, value: paymentValue, weight: fieldScore, matched: isMatch });
                     }
-
-                    scoreBreakdown.push({ field: key, value: paymentValue, weight: fieldScore, matched: isMatch });
                 }
-            }
-
-            // Add Date Proximity scoring and penalties to the breakdown
-            if (campaign.mailed_on) {
-                const mailDate = new Date(campaign.mailed_on);
-                const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
-
-                if (diffDays >= 0 && diffDays <= 60) {
-                    scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: 50, matched: true });
-                } else if (diffDays < 0) {
-                    scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: -100, matched: true });
-                }
-            } else if (isEarlyPayment) {
-                scoreBreakdown.push({ field: 'Assumed Legacy', value: true, weight: 25, matched: true });
             }
 
             const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
-            // Always add the match, even if the score is negative, to show the penalty.
-            campaignLevelMatches.push({
-                businessId: business._id.toHexString(),
-                name: business.name || null,
-                website: business.website || null,
-                address: business.address?.full_address || null,
-                email: business.contact?.email || null,
-                public_id: business.public_id || null,
-                matchScore: finalScore,
-                matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
-                linkedPaymentsCount: linkedPaymentsCount,
-                campaignPinCode: campaign.pin_code,
-                campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
-                scoreBreakdown: scoreBreakdown,
-            });
+            if (finalScore > 0) {
+                 campaignLevelMatches.push({
+                    businessId: business._id.toHexString(),
+                    name: business.name || null,
+                    website: business.website || null,
+                    address: business.address?.full_address || null,
+                    email: business.contact?.email || null,
+                    public_id: business.public_id || null,
+                    matchScore: finalScore,
+                    matchReason: `Direct Match on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+                    linkedPaymentsCount: linkedPaymentsCount,
+                    campaignPinCode: "N/A - Direct Match",
+                    campaignMailDate: null,
+                    scoreBreakdown: scoreBreakdown,
+                    paymentHistory: paymentHistory
+                });
+            }
         }
     }
 
@@ -175,7 +234,6 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
     campaignLevelMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
     console.log('----------------------------------------');
 
-    // Sort by score, but do not filter out negative scores
     campaignLevelMatches.sort((a, b) => b.matchScore - a.matchScore);
     return campaignLevelMatches;
 };
@@ -266,11 +324,9 @@ router.post('/reconcile-payment',
             );
             console.log(`Successfully set 'active: true' for business ${businessId}`);
 
-            // --- NEW: Construct an enriched payload to update Bubble ---
             const bubbleUpdatePayload: any = { reconciled: true };
             const updatedFields: string[] = [];
 
-            // Function to check and add updates
             const addUpdate = (field: keyof UnlinkedPayment, dbValue: any) => {
                 if (dbValue && paymentData[field] !== dbValue) {
                     bubbleUpdatePayload[field] = dbValue;
@@ -278,12 +334,10 @@ router.post('/reconcile-payment',
                 }
             };
 
-            // Correct fields that are mismatched or empty
             addUpdate('pincode', pincode);
             addUpdate('Public business id', businessDoc.public_id);
             addUpdate('Website', businessDoc.website);
             addUpdate('Email', businessDoc.contact?.email);
-            // You can add more fields to sync here, e.g., billing details
             if (!paymentData['billing address'] && businessDoc.address.full_address) {
                  addUpdate('billing address', businessDoc.address.full_address);
             }
@@ -308,7 +362,7 @@ router.post('/reconcile-payment',
 
             res.status(200).json({
                 message: 'Payment successfully reconciled.',
-                updatedFields: updatedFields // Return the list of updated fields
+                updatedFields: updatedFields
             });
 
         } catch (error) {
