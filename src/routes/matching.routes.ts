@@ -354,7 +354,7 @@ router.post('/reconcile-payment',
 
 /**
  * POST /api/v1/flag-for-audit
- * Creates a copy of a business document in the audit_staging collection.
+ * Creates or updates a document in the audit_staging collection.
  */
 router.post('/flag-for-audit',
     [
@@ -379,34 +379,62 @@ router.post('/flag-for-audit',
             const businessCollection = db.collection<Business>('business');
             const auditCollection = db.collection<AuditDocument>('audit_staging');
 
-            const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
-            if (!businessDoc) {
-                return res.status(404).json({ error: 'Business not found.' });
+            const existingAuditDoc = await auditCollection.findOne({ _id: new ObjectId(businessId) });
+
+            if (existingAuditDoc) {
+                // If it exists, update it
+                const now = new Date();
+                await auditCollection.updateOne(
+                    { _id: new ObjectId(businessId) },
+                    {
+                        $addToSet: { flags: flag },
+                        $push: { actor_history: { actor_id: actorId, at: now } },
+                        $set: {
+                            last_audited_at: now,
+                            status: "pending_review",
+                            paid_listing: true // Set paid_listing on update
+                        }
+                    }
+                );
+                console.log(`Updated existing audit record for business ${businessId}`);
+                const updatedDoc = await auditCollection.findOne({ _id: new ObjectId(businessId) });
+                res.status(200).json({
+                    message: "Business was already flagged. Audit record has been updated.",
+                    auditId: existingAuditDoc._id,
+                    flags: updatedDoc?.flags
+                });
+
+            } else {
+                // If it doesn't exist, create a new one
+                const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
+                if (!businessDoc) {
+                    return res.status(404).json({ error: 'Business not found.' });
+                }
+
+                const now = new Date();
+                const newAuditDoc: AuditDocument = {
+                    ...businessDoc,
+                    flagged_at: now,
+                    flags: [flag],
+                    source: "flag-engine",
+                    last_audited_at: now,
+                    actor_history: [{ actor_id: actorId, at: now }],
+                    actor_id: actorId,
+                    status: "pending_review",
+                    paid_listing: true, // Set pai_listing on creation
+                };
+
+                await auditCollection.insertOne(newAuditDoc as any);
+                console.log(`Business ${businessId} flagged for audit with reason: ${flag}`);
+                res.status(201).json({ message: 'Business successfully flagged for audit.', auditId: newAuditDoc._id });
             }
-
-            const now = new Date();
-
-            const newAuditDoc: AuditDocument = {
-                ...businessDoc, // Copy all fields from the original business document
-                flagged_at: now,
-                flags: [flag],
-                source: "flag-engine",
-                last_audited_at: now,
-                actor_history: [{ actor_id: actorId, at: now }],
-                actor_id: actorId,
-                status: "pending_review",
-            };
-
-            await auditCollection.insertOne(newAuditDoc as any); // Use 'as any' to bypass strict type checking for the insert
-            console.log(`Business ${businessId} flagged for audit with reason: ${flag}`);
-
-            res.status(201).json({ message: 'Business successfully flagged for audit.', auditId: newAuditDoc._id });
 
         } catch (error) {
             console.error('Error in /flag-for-audit route:', error);
             res.status(500).json({ error: 'An internal server error occurred during audit flagging.' });
         }
     });
+
 
 
 /**
