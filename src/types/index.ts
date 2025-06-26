@@ -66,7 +66,6 @@ export interface Business {
 }
 
 // Defines the structure of an item in the detailed score breakdown.
-// CORRECTED: The 'field' is now a generic string to allow for descriptive labels.
 export interface ScoreBreakdownItem {
   field: string;
   value: any;
@@ -88,5 +87,24 @@ export interface PotentialMatch {
   campaignPinCode: string;
   campaignMailDate: string | null;
   scoreBreakdown: ScoreBreakdownItem[];
-  // paymentHistory has been removed as requested
+}
+
+// --- NEW: Types for the Auditing System ---
+
+// Represents an entry in the actor_history array.
+export interface ActorHistory {
+    actor_id: string;
+    at: Date;
+}
+
+// Represents the structure of a document in the 'audit_staging' collection.
+// It includes all fields from the Business, plus new audit-specific fields.
+export interface AuditDocument extends Business {
+    flagged_at: Date;
+    flags: string[];
+    source: string;
+    last_audited_at: Date;
+    actor_history: ActorHistory[];
+    actor_id: string;
+    status: string;
 }

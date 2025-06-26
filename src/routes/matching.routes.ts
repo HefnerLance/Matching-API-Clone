@@ -6,7 +6,7 @@ import { body, validationResult } from 'express-validator';
 import fetch from 'node-fetch';
 import { getDb } from '../database';
 import config from '../config';
-import { UnlinkedPayment, Business, PotentialMatch, ScoreBreakdownItem } from '../types';
+import { UnlinkedPayment, Business, PotentialMatch, ScoreBreakdownItem, AuditDocument } from '../types';
 import { ObjectId } from 'mongodb';
 
 const router = Router();
@@ -107,7 +107,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                         const paymentValue = paymentData[key];
                         let isMatch = false;
                         let matchWeight = fieldScore;
-                        let matchField: string = key; // Use a generic string to allow custom labels
+                        let matchField: string = key;
 
                         if (paymentValue) {
                             const pvLower = String(paymentValue).toLowerCase();
@@ -351,6 +351,63 @@ router.post('/reconcile-payment',
             res.status(500).json({ error: 'An internal server error occurred during reconciliation.' });
         }
     });
+
+/**
+ * POST /api/v1/flag-for-audit
+ * Creates a copy of a business document in the audit_staging collection.
+ */
+router.post('/flag-for-audit',
+    [
+        body('businessId').isString().notEmpty(),
+        body('flag').isString().notEmpty(),
+        body('actorId').isString().notEmpty(),
+    ],
+    async (req: Request, res: Response) => {
+        const errors = validationResult(req);
+        if (!errors.isEmpty()) {
+            return res.status(400).json({ errors: errors.array() });
+        }
+
+        const { businessId, flag, actorId } = req.body;
+
+        if (!ObjectId.isValid(businessId)) {
+            return res.status(400).json({ error: `Invalid businessId format: ${businessId}` });
+        }
+
+        try {
+            const db = getDb();
+            const businessCollection = db.collection<Business>('business');
+            const auditCollection = db.collection<AuditDocument>('audit_staging');
+
+            const businessDoc = await businessCollection.findOne({ _id: new ObjectId(businessId) });
+            if (!businessDoc) {
+                return res.status(404).json({ error: 'Business not found.' });
+            }
+
+            const now = new Date();
+
+            const newAuditDoc: AuditDocument = {
+                ...businessDoc, // Copy all fields from the original business document
+                flagged_at: now,
+                flags: [flag],
+                source: "flag-engine",
+                last_audited_at: now,
+                actor_history: [{ actor_id: actorId, at: now }],
+                actor_id: actorId,
+                status: "pending_review",
+            };
+
+            await auditCollection.insertOne(newAuditDoc as any); // Use 'as any' to bypass strict type checking for the insert
+            console.log(`Business ${businessId} flagged for audit with reason: ${flag}`);
+
+            res.status(201).json({ message: 'Business successfully flagged for audit.', auditId: newAuditDoc._id });
+
+        } catch (error) {
+            console.error('Error in /flag-for-audit route:', error);
+            res.status(500).json({ error: 'An internal server error occurred during audit flagging.' });
+        }
+    });
+
 
 /**
  * POST /api/v1/match-by-id
