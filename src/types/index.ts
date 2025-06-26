@@ -63,6 +63,7 @@ export interface Business {
   public_id?: string;
   google_id?: string;
   active?: boolean;
+  paid_listing?: boolean;
 }
 
 // Defines the structure of an item in the detailed score breakdown.
@@ -107,4 +108,5 @@ export interface AuditDocument extends Business {
     actor_history: ActorHistory[];
     actor_id: string;
     status: string;
+    paid_listing?: boolean; // Explicitly adding for clarity
 }
