@@ -189,6 +189,10 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                      }
                  }
             }
+
+            // NEW: Add a penalty for having no campaign history
+            scoreBreakdown.push({ field: 'No Campaign History', value: true, weight: -20, matched: true });
+
             const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
             if (finalScore > 0) {
@@ -406,7 +410,7 @@ router.post('/flag-for-audit',
                         $set: {
                             last_audited_at: now,
                             status: "pending_review",
-                            paid_listing: true // Corrected typo
+                            paid_listing: true
                         }
                     }
                 );
@@ -435,7 +439,7 @@ router.post('/flag-for-audit',
                     actor_history: [{ actor_id: actorId, at: now }],
                     actor_id: actorId,
                     status: "pending_review",
-                    paid_listing: true, // Corrected typo
+                    paid_listing: true,
                 };
 
                 await auditCollection.insertOne(newAuditDoc as any);
