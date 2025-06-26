@@ -191,7 +191,7 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
             }
 
             // NEW: Add a penalty for having no campaign history
-            scoreBreakdown.push({ field: 'No Campaign History', value: true, weight: -20, matched: true });
+            scoreBreakdown.push({ field: 'No Campaign History', value: true, weight: -80, matched: true });
 
             const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
