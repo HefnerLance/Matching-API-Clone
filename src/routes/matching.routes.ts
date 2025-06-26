@@ -299,11 +299,23 @@ router.post('/reconcile-payment',
             await paymentsCollection.insertOne(newPaymentDoc);
             console.log(`Successfully saved reconciled payment for business ${businessId}`);
 
-            await businessCollection.updateOne(
+            const businessUpdateOps: any = { $set: { active: true, paid_listing: true } };
+            if (paymentData.Email && !businessDoc.contact?.email) {
+                businessUpdateOps.$set['contact.email'] = paymentData.Email;
+                console.log(`Updating business ${businessId} with email from payment: ${paymentData.Email}`);
+            }
+            await businessCollection.updateOne({ _id: new ObjectId(businessId) }, businessUpdateOps);
+            console.log(`Successfully updated flags for business ${businessId}`);
+
+            const auditCollection = db.collection('audit_staging');
+            const auditUpdateResult = await auditCollection.updateOne(
                 { _id: new ObjectId(businessId) },
-                { $set: { active: true } }
+                { $set: { paid_listing: true, status: 'completed' } }
             );
-            console.log(`Successfully set 'active: true' for business ${businessId}`);
+
+            if (auditUpdateResult.modifiedCount > 0) {
+                console.log(`Successfully updated audit document for business ${businessId}`);
+            }
 
             const bubbleUpdatePayload: any = { reconciled: true };
             const updatedFields: string[] = [];
@@ -315,10 +327,12 @@ router.post('/reconcile-payment',
                 }
             };
 
+            if (!paymentData.Email && businessDoc.contact?.email) {
+                addUpdate('Email', businessDoc.contact.email);
+            }
             addUpdate('pincode', pincode);
             addUpdate('Public business id', businessDoc.public_id);
             addUpdate('Website', businessDoc.website);
-            addUpdate('Email', businessDoc.contact?.email);
             if (!paymentData['billing address'] && businessDoc.address.full_address) {
                  addUpdate('billing address', businessDoc.address.full_address);
             }
@@ -392,7 +406,7 @@ router.post('/flag-for-audit',
                         $set: {
                             last_audited_at: now,
                             status: "pending_review",
-                            paid_listing: true // Set paid_listing on update
+                            paid_listing: true // Corrected typo
                         }
                     }
                 );
@@ -421,7 +435,7 @@ router.post('/flag-for-audit',
                     actor_history: [{ actor_id: actorId, at: now }],
                     actor_id: actorId,
                     status: "pending_review",
-                    paid_listing: true, // Set pai_listing on creation
+                    paid_listing: true, // Corrected typo
                 };
 
                 await auditCollection.insertOne(newAuditDoc as any);
@@ -434,7 +448,6 @@ router.post('/flag-for-audit',
             res.status(500).json({ error: 'An internal server error occurred during audit flagging.' });
         }
     });
-
 
 
 /**
