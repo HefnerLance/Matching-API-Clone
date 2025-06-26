@@ -189,28 +189,22 @@ const findAndScoreMatches = async (paymentData: UnlinkedPayment): Promise<Potent
                      }
                  }
             }
-
-            // NEW: Add a penalty for having no campaign history
-            scoreBreakdown.push({ field: 'No Campaign History', value: true, weight: -80, matched: true });
-
             const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
 
-            if (finalScore > 0) {
-                 campaignLevelMatches.push({
-                    businessId: business._id.toHexString(),
-                    name: business.name || null,
-                    website: business.website || null,
-                    address: business.address?.full_address || null,
-                    email: business.contact?.email || null,
-                    public_id: business.public_id || null,
-                    matchScore: finalScore,
-                    matchReason: `Direct Match on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
-                    linkedPaymentsCount: linkedPaymentsCount,
-                    campaignPinCode: "N/A - Direct Match",
-                    campaignMailDate: null,
-                    scoreBreakdown: scoreBreakdown,
-                });
-            }
+            campaignLevelMatches.push({
+                businessId: business._id.toHexString(),
+                name: business.name || null,
+                website: business.website || null,
+                address: business.address?.full_address || null,
+                email: business.contact?.email || null,
+                public_id: business.public_id || null,
+                matchScore: finalScore,
+                matchReason: `Direct Match on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+                linkedPaymentsCount: linkedPaymentsCount,
+                campaignPinCode: "N/A - Direct Match",
+                campaignMailDate: null,
+                scoreBreakdown: scoreBreakdown,
+            });
         }
     }
 
