@@ -1,15 +1,24 @@
 {
   "compilerOptions": {
-    "target": "es6",
-    "module": "commonjs",
-    "rootDir": "./src",
-    "outDir": "./dist",
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true
+    /* Base Options */
+    "target": "ES2022",                        /* Set the JavaScript language version for emitted JavaScript. */
+    "module": "NodeNext",                      /* Specify what module code is generated for Node.js ES Modules. */
+    "lib": ["ES2022"],                         /* Specify a set of bundled library declaration files. */
+    "outDir": "./dist",                        /* Specify an output folder for all emitted files. */
+    "rootDir": "./src",                        /* Specify the root folder within your source files. */
+
+    /* Strictness */
+    "strict": true,                            /* Enable all strict type-checking options. */
+    "esModuleInterop": true,                   /* Emit additional JavaScript to ease support for importing CommonJS modules. */
+
+    /* Module Resolution */
+    "moduleResolution": "NodeNext",            /* Use the modern 'NodeNext' module resolution strategy. */
+    "resolveJsonModule": true,                 /* Enable importing .json files. */
+
+    /* Advanced Options */
+    "skipLibCheck": true,                      /* Skip type checking all .d.ts files. */
+    "forceConsistentCasingInFileNames": true   /* Ensure that casing is correct in imports. */
   },
-  "include": ["src"],
-  "exclude": ["node_modules"]
+  "include": ["src/**/*"],                     /* Specifies an array of filenames or patterns to include in the program. */
+  "exclude": ["node_modules", "dist"]          /* Specifies an array of filenames or patterns that should be skipped when resolving include. */
 }

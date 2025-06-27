@@ -1,0 +1,48 @@
+{
+  "fields": [
+    {
+      "paymentField": "Website",
+      "dbField": "website",
+      "queryType": "regex-normalized",
+      "weight": 40
+    },
+    {
+      "paymentField": "Email",
+      "dbField": "contact.email",
+      "queryType": "exact",
+      "weight": 50
+    },
+    {
+      "paymentField": "pincode",
+      "dbField": "campaign_list.pin_code",
+      "queryType": "exact-in-array",
+      "weight": 100
+    },
+    {
+      "paymentField": "Public business id",
+      "dbField": "public_id",
+      "queryType": "exact",
+      "weight": 80
+    }
+  ],
+  "temporalRules": {
+    "recentMailing": {
+      "weight": 50,
+      "windowDays": {
+        "min": 0,
+        "max": 60
+      }
+    },
+    "mailedAfterPayment": {
+      "weight": -100
+    }
+  },
+  "structuralPenalties": [
+    {
+      "condition": "Campaign List Missing",
+      "dbField": "campaign_list",
+      "check": "isNullOrEmpty",
+      "weight": -100
+    }
+  ]
+}

@@ -1,8 +1,5 @@
-// =================================================================
-// ==== 6. FILE: src/database.ts ===================================
-// =================================================================
 import { MongoClient, Db } from 'mongodb';
-import config from './config';
+import config from './config.ts'; // Added .js extension
 
 let db: Db;
 
@@ -21,6 +18,7 @@ export const connectToDatabase = async (): Promise<void> => {
     process.exit(1);
   }
 };
+
 /**
  * Returns the database instance.
  * @returns {Db} The MongoDB database instance.
