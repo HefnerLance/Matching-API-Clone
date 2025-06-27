@@ -28,16 +28,17 @@ const patchMatchConfig = (ruleType: any, identifier: any, propertyToUpdate: any,
     const currentConfig = getMatchConfig();
     let ruleFound = false;
 
-    if (ruleType === 'field') {
+    if (ruleType === 'field' && currentConfig.fields) {
         const ruleIndex = currentConfig.fields.findIndex((rule: any) => rule.paymentField === identifier);
         if (ruleIndex !== -1) {
-            currentConfig.fields[ruleIndex][propertyToUpdate] = newValue;
+            (currentConfig.fields[ruleIndex] as any)[propertyToUpdate] = newValue;
             ruleFound = true;
         }
-    } else if (ruleType === 'penalty') {
+    } else if (ruleType === 'penalty' && currentConfig.structuralPenalties) {
+        // FIX: Added a check to ensure structuralPenalties exists before using it.
         const ruleIndex = currentConfig.structuralPenalties.findIndex((rule: any) => rule.condition === identifier);
         if (ruleIndex !== -1) {
-            currentConfig.structuralPenalties[ruleIndex][propertyToUpdate] = newValue;
+            (currentConfig.structuralPenalties[ruleIndex] as any)[propertyToUpdate] = newValue;
             ruleFound = true;
         }
     }
