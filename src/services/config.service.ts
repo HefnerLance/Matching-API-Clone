@@ -1,13 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 
-let matchConfig;
+let matchConfig: any;
 const configPath = path.resolve(process.cwd(), 'match_config.json');
 
-/**
- * Reads and parses the match_config.json file from disk.
- * If the file is missing or corrupt, it falls back to a default config.
- */
 const loadConfig = () => {
   try {
     const rawData = fs.readFileSync(configPath, 'utf-8');
@@ -19,11 +15,7 @@ const loadConfig = () => {
   }
 };
 
-/**
- * Writes an entire configuration object to the match_config.json file.
- * @param {object} newConfig The complete new configuration object.
- */
-const updateMatchConfig = (newConfig) => {
+const updateMatchConfig = (newConfig: any) => {
     try {
         fs.writeFileSync(configPath, JSON.stringify(newConfig, null, 2), 'utf-8');
     } catch (error) {
@@ -32,33 +24,20 @@ const updateMatchConfig = (newConfig) => {
     }
 }
 
-/**
- * Finds a specific rule within the config and updates one of its properties.
- * @param {string} ruleType The type of rule to update ('field', 'penalty', or 'temporal').
- * @param {string} identifier The unique identifier for the rule (e.g., a paymentField or condition).
- * @param {string} propertyToUpdate The name of the property to change (e.g., 'weight').
- * @param {*} newValue The new value for the property.
- */
-const patchMatchConfig = (ruleType, identifier, propertyToUpdate, newValue) => {
+const patchMatchConfig = (ruleType: any, identifier: any, propertyToUpdate: any, newValue: any) => {
     const currentConfig = getMatchConfig();
     let ruleFound = false;
 
     if (ruleType === 'field') {
-        const ruleIndex = currentConfig.fields.findIndex(rule => rule.paymentField === identifier);
+        const ruleIndex = currentConfig.fields.findIndex((rule: any) => rule.paymentField === identifier);
         if (ruleIndex !== -1) {
             currentConfig.fields[ruleIndex][propertyToUpdate] = newValue;
             ruleFound = true;
         }
     } else if (ruleType === 'penalty') {
-        const ruleIndex = currentConfig.structuralPenalties?.findIndex(rule => rule.condition === identifier);
-        if (ruleIndex !== -1 && ruleIndex !== undefined) {
+        const ruleIndex = currentConfig.structuralPenalties.findIndex((rule: any) => rule.condition === identifier);
+        if (ruleIndex !== -1) {
             currentConfig.structuralPenalties[ruleIndex][propertyToUpdate] = newValue;
-            ruleFound = true;
-        }
-    } else if (ruleType === 'temporal') {
-        const temporalRule = currentConfig.temporalRules?.[identifier];
-        if(temporalRule) {
-            temporalRule[propertyToUpdate] = newValue;
             ruleFound = true;
         }
     }
@@ -67,34 +46,26 @@ const patchMatchConfig = (ruleType, identifier, propertyToUpdate, newValue) => {
         throw new Error(`Configuration rule of type '${ruleType}' with identifier '${identifier}' not found.`);
     }
 
-    // Save the entire modified configuration object back to the file
     updateMatchConfig(currentConfig);
 };
 
-// Initial load on server start
 loadConfig();
 
-// Watch the file for changes and reload it dynamically without needing a server restart.
-fs.watchFile(configPath, (curr, prev) => {
+fs.watchFile(configPath, (curr: any, prev: any) => {
   if (curr.mtime !== prev.mtime) {
     console.log('match_config.json changed. Reloading...');
     loadConfig();
   }
 });
 
-/**
- * Returns the currently loaded matching configuration.
- * @returns {object} The matchConfig object.
- */
 const getMatchConfig = () => matchConfig;
 
-// --- Normalization functions ---
-const normalizeWebsite = (url) => {
+const normalizeWebsite = (url: any) => {
     if (!url) return '';
     return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
 };
 
-const normalizeRootDomain = (url) => {
+const normalizeRootDomain = (url: any) => {
     if (!url) return '';
     const normalized = normalizeWebsite(url);
     const match = normalized.match(/[^.]+\.[^.]+$/);

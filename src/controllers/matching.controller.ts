@@ -1,13 +1,12 @@
-import { Request, Response } from 'express';
-import { validationResult } from 'express-validator';
-import { UnlinkedPayment } from '../types/index.ts'; // Note the .js extension
-import * as matchingService from '../services/matching.service.ts'; // Note the .js extension
-import * as bubbleService from '../services/bubble.service.ts'; // Note the .js extension
-import * as auditService from '../services/audit.service.ts'; // Note the .js extension
+const { Request, Response } = require('express');
+const { validationResult } = require('express-validator');
+const matchingService = require('../services/matching.service');
+const bubbleService = require('../services/bubble.service');
+const auditService = require('../services/audit.service');
 
 // Handles the /match-business endpoint logic
-export const handleMatchBusiness = async (req: Request, res: Response) => {
-  const paymentData: UnlinkedPayment = req.body;
+const handleMatchBusiness = async (req: any, res: any) => {
+  const paymentData = req.body;
   try {
     const potentialMatches = await matchingService.findAndScoreMatches(paymentData);
     res.status(200).json({ potentialMatches });
@@ -18,7 +17,7 @@ export const handleMatchBusiness = async (req: Request, res: Response) => {
 };
 
 // Handles the /match-by-id endpoint logic
-export const handleMatchById = async (req: Request, res: Response) => {
+const handleMatchById = async (req: any, res: any) => {
   const { paymentId } = req.body;
   try {
     const paymentData = await bubbleService.fetchPaymentById(paymentId);
@@ -34,7 +33,7 @@ export const handleMatchById = async (req: Request, res: Response) => {
 };
 
 // Handles the /reconcile-payment endpoint logic
-export const handleReconcilePayment = async (req: Request, res: Response) => {
+const handleReconcilePayment = async (req: any, res: any) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
@@ -50,7 +49,7 @@ export const handleReconcilePayment = async (req: Request, res: Response) => {
 };
 
 // Handles the /flag-for-audit endpoint logic
-export const handleFlagForAudit = async (req: Request, res: Response) => {
+const handleFlagForAudit = async (req: any, res: any) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
@@ -63,4 +62,11 @@ export const handleFlagForAudit = async (req: Request, res: Response) => {
     console.error('Error in /flag-for-audit route:', error);
     res.status(500).json({ error: error.message || 'An internal server error occurred during audit flagging.' });
   }
+};
+
+module.exports = {
+  handleMatchBusiness,
+  handleMatchById,
+  handleReconcilePayment,
+  handleFlagForAudit
 };

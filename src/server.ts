@@ -24,28 +24,22 @@ const startServer = async () => {
   await connectToDatabase();
   const app = express();
 
-  // --- Middlewares ---
   app.use(cors());
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
-  // --- Request Logger Middleware ---
-  app.use((req, res, next) => {
+  app.use((req: any, res: any, next: any) => {
     console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
     next();
   });
 
-  // --- API Routes ---
-  // FIX: Moved router imports inside the startServer function to prevent potential
-  // circular dependency issues during the initial module loading phase.
   const matchingRoutes = require('./routes/matching.routes');
   const configRoutes = require('./routes/config.routes');
 
   app.use('/api/v1', matchingRoutes);
   app.use('/api/v1/config', configRoutes);
 
-  // --- Health Check Route ---
-  app.get('/health', (req, res) => {
+  app.get('/health', (req: any, res: any) => {
     res.status(200).json({ status: 'UP' });
   });
 

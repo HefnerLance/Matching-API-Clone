@@ -1,14 +1,7 @@
 const { getDb } = require('../database');
 const { getMatchConfig, normalizeRootDomain, normalizeWebsite } = require('./config.service');
 
-/**
- * Finds potential business matches for a given payment, scores them based on dynamic configuration,
- * and returns a sorted list of potential matches.
- * @param paymentData The unlinked payment data from Bubble.
- * @returns A promise that resolves to an array of potential matches.
- */
-const findAndScoreMatches = async (paymentData) => {
-  // 1. Pre-process payment data if necessary
+const findAndScoreMatches = async (paymentData: any) => {
   if (paymentData.pincode && !paymentData['Public business id']) {
     const parts = paymentData.pincode.split('-');
     if (parts.length === 2) {
@@ -17,17 +10,16 @@ const findAndScoreMatches = async (paymentData) => {
     }
   }
 
-  // 2. Build the database query from the dynamic config
   const db = getDb();
   const businessesCollection = db.collection('business');
   const config = getMatchConfig();
-  const queryConditions = [];
+  const queryConditions: any[] = [];
 
   for (const field of config.fields) {
     const paymentValue = paymentData[field.paymentField];
     if (paymentValue) {
       const value = String(paymentValue);
-      let condition = {};
+      let condition: any = {};
       switch (field.queryType) {
         case 'exact':
         case 'exact-in-array':
@@ -47,7 +39,6 @@ const findAndScoreMatches = async (paymentData) => {
   if (queryConditions.length === 0) return [];
   const finalQuery = { $or: queryConditions };
 
-  // --- Start Enhanced Logging ---
   console.log('--- MongoDB Query: ---');
   console.log(JSON.stringify(finalQuery, null, 2));
   console.log('----------------------');
@@ -55,11 +46,8 @@ const findAndScoreMatches = async (paymentData) => {
   const matches = await businessesCollection.find(finalQuery).limit(50).toArray();
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
-  // --- End Enhanced Logging ---
 
-
-  // 3. Score the results based on the dynamic config
-  const potentialMatches = [];
+  const potentialMatches: any[] = [];
   const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
 
   for (const business of matches) {
@@ -67,7 +55,7 @@ const findAndScoreMatches = async (paymentData) => {
 
     if (business.campaign_list && business.campaign_list.length > 0) {
       for (const campaign of business.campaign_list) {
-        const scoreBreakdown = [];
+        const scoreBreakdown: any[] = [];
         const configFields = config.fields;
         const temporalRules = config.temporalRules;
         const structuralPenalties = config.structuralPenalties || [];
@@ -84,10 +72,10 @@ const findAndScoreMatches = async (paymentData) => {
               isMatch = campaign.pin_code.toLowerCase() === pvLower;
             } else if (rule.dbField.includes('.')) {
               const [parent, child] = rule.dbField.split('.');
-              const businessParent = business[parent];
+              const businessParent = (business as any)[parent];
               if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
             } else {
-              const businessValue = business[rule.dbField];
+              const businessValue = (business as any)[rule.dbField];
               if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
             }
           }
@@ -104,10 +92,9 @@ const findAndScoreMatches = async (paymentData) => {
             }
         }
 
-        // --- NEW: Apply structural penalties ---
         for (const penalty of structuralPenalties) {
           if (penalty.check === 'isNullOrEmpty') {
-            const businessValue = business[penalty.dbField];
+            const businessValue = (business as any)[penalty.dbField];
             if (!businessValue || (Array.isArray(businessValue) && businessValue.length === 0)) {
               scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
             }
@@ -132,7 +119,7 @@ const findAndScoreMatches = async (paymentData) => {
         });
       }
     } else {
-      const scoreBreakdown = [];
+      const scoreBreakdown: any[] = [];
       const configFields = config.fields;
       const structuralPenalties = config.structuralPenalties || [];
 
@@ -146,20 +133,19 @@ const findAndScoreMatches = async (paymentData) => {
                 if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
             } else if (rule.dbField.includes('.')) {
                 const [parent, child] = rule.dbField.split('.');
-                const businessParent = business[parent];
+                const businessParent = (business as any)[parent];
                 if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
             } else {
-                const businessValue = business[rule.dbField];
+                const businessValue = (business as any)[rule.dbField];
                 if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
             }
         }
         scoreBreakdown.push({ field: rule.paymentField, value: paymentValue, weight: rule.weight, matched: isMatch });
       }
 
-      // --- NEW: Apply structural penalties ---
       for (const penalty of structuralPenalties) {
         if (penalty.check === 'isNullOrEmpty') {
-          const businessValue = business[penalty.dbField];
+          const businessValue = (business as any)[penalty.dbField];
           if (!businessValue || (Array.isArray(businessValue) && businessValue.length === 0)) {
             scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
           }
@@ -184,11 +170,9 @@ const findAndScoreMatches = async (paymentData) => {
     }
   }
 
-  // --- Start Enhanced Logging ---
   console.log('--- Match Scores (before sorting): ---');
   potentialMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
   console.log('----------------------------------------');
-  // --- End Enhanced Logging ---
 
   potentialMatches.sort((a, b) => b.matchScore - a.matchScore);
   return potentialMatches;
