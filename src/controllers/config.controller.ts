@@ -1,81 +1,46 @@
-const fs = require('fs');
-const path = require('path');
+const configService = require('../services/config.service');
 
-let matchConfig: any;
-const configPath = path.resolve(process.cwd(), 'match_config.json');
-
-const loadConfig = () => {
-  try {
-    const rawData = fs.readFileSync(configPath, 'utf-8');
-    matchConfig = JSON.parse(rawData);
-    console.log('Successfully loaded matching configuration.');
-  } catch (error) {
-    console.error('Failed to load match_config.json. Using default fallback.', error);
-    matchConfig = { fields: [], temporalRules: {}, structuralPenalties: [] };
-  }
+const handleGetConfig = (req: any, res: any) => {
+    try {
+        const config = configService.getMatchConfig();
+        res.status(200).json(config);
+    } catch (error: any) {
+        res.status(500).json({ error: 'Failed to retrieve configuration.' });
+    }
 };
 
-const updateMatchConfig = (newConfig: any) => {
+const handleUpdateConfig = (req: any, res: any) => {
     try {
-        fs.writeFileSync(configPath, JSON.stringify(newConfig, null, 2), 'utf-8');
-    } catch (error) {
-        console.error("Error writing to match_config.json", error);
-        throw new Error("Failed to write configuration file.");
+        const newConfig = req.body;
+        const hasFields = Array.isArray(newConfig.fields);
+        const hasTemporalRules = typeof newConfig.temporalRules === 'object' && newConfig.temporalRules !== null;
+        if (!newConfig || !hasFields || !hasTemporalRules) {
+            return res.status(400).json({
+                error: 'Invalid configuration format provided.'
+            });
+        }
+        configService.updateMatchConfig(newConfig);
+        res.status(200).json({ message: 'Configuration updated successfully.' });
+    } catch (error: any) {
+        res.status(500).json({ error: 'Failed to update configuration.' });
+    }
+};
+
+const handlePatchConfig = (req: any, res: any) => {
+    try {
+        const { ruleType, identifier, property, value } = req.body;
+        if (!ruleType || !identifier || !property || value === undefined) {
+            return res.status(400).json({ error: 'Request body must include ruleType, identifier, property, and value.' });
+        }
+        configService.patchMatchConfig(ruleType, identifier, property, value);
+        res.status(200).json({ message: `Configuration for '${identifier}' updated successfully.`});
+    } catch (error: any) {
+        res.status(500).json({ error: error.message });
     }
 }
 
-const patchMatchConfig = (ruleType: any, identifier: any, propertyToUpdate: any, newValue: any) => {
-    const currentConfig = getMatchConfig();
-    let ruleFound = false;
-
-    if (ruleType === 'field') {
-        const ruleIndex = currentConfig.fields.findIndex((rule: any) => rule.paymentField === identifier);
-        if (ruleIndex !== -1) {
-            currentConfig.fields[ruleIndex][propertyToUpdate] = newValue;
-            ruleFound = true;
-        }
-    } else if (ruleType === 'penalty') {
-        const ruleIndex = currentConfig.structuralPenalties.findIndex((rule: any) => rule.condition === identifier);
-        if (ruleIndex !== -1) {
-            currentConfig.structuralPenalties[ruleIndex][propertyToUpdate] = newValue;
-            ruleFound = true;
-        }
-    }
-
-    if (!ruleFound) {
-        throw new Error(`Configuration rule of type '${ruleType}' with identifier '${identifier}' not found.`);
-    }
-
-    updateMatchConfig(currentConfig);
-};
-
-loadConfig();
-
-fs.watchFile(configPath, (curr: any, prev: any) => {
-  if (curr.mtime !== prev.mtime) {
-    console.log('match_config.json changed. Reloading...');
-    loadConfig();
-  }
-});
-
-const getMatchConfig = () => matchConfig;
-
-const normalizeWebsite = (url: any) => {
-    if (!url) return '';
-    return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
-};
-
-const normalizeRootDomain = (url: any) => {
-    if (!url) return '';
-    const normalized = normalizeWebsite(url);
-    const match = normalized.match(/[^.]+\.[^.]+$/);
-    return match ? match[0] : normalized;
-};
-
 module.exports = {
-  getMatchConfig,
-  updateMatchConfig,
-  patchMatchConfig,
-  normalizeWebsite,
-  normalizeRootDomain
+    handleGetConfig,
+    handleUpdateConfig,
+    handlePatchConfig
 };
