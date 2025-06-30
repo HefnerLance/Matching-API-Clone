@@ -1,17 +1,33 @@
-const { validationResult } = require('express-validator');
+import { Request, Response } from 'express';
+import { validationResult } from 'express-validator';
 const matchingService = require('../services/matching.service');
 const bubbleService = require('../services/bubble.service');
 
-const HIGH_SCORE_THRESHOLD = 175; // Using the recommended threshold
+const HIGH_SCORE_THRESHOLD = 175;
 
-const handleBatchReconcile = async (req, res) => {
+// Define interfaces for our result objects to give them a clear structure
+interface ReconciledResult {
+  paymentId: string;
+  matchScore: number;
+}
+
+interface FailedResult {
+  paymentId: string;
+  reason: string;
+}
+
+export const handleBatchReconcile = async (req: Request, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
   }
 
   const { paymentIds } = req.body;
-  const results = {
+  // Initialize results with the correct types
+  const results: {
+    reconciled: ReconciledResult[];
+    failed: FailedResult[];
+  } = {
     reconciled: [],
     failed: [],
   };
@@ -36,7 +52,7 @@ const handleBatchReconcile = async (req, res) => {
       } else {
         results.failed.push({ paymentId, reason: 'No match found or score too low.' });
       }
-    } catch (error) {
+    } catch (error: any) { // Type the error to handle it safely
       results.failed.push({ paymentId, reason: error.message });
     }
   }
