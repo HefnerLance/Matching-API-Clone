@@ -41,9 +41,42 @@ const reconcilePayment = async (body: { paymentId: string; businessId: string; p
     throw new Error('Business to reconcile not found in database.');
   }
 
-  const newPaymentDoc = { /* ... build your payment doc ... */ };
-  await db.collection('payments').insertOne(newPaymentDoc);
-  console.log(`Successfully saved reconciled payment for business ${businessId}`);
+  // --- FIX: Use upsert to prevent duplicate payment documents ---
+  const newPaymentDoc = {
+    payment_id: paymentId,
+    business_id: businessDoc.business_id,
+    campaign_id: pincode, // Using pincode as campaign_id
+    mailer_code: pincode,
+    payment_amount: paymentData.payment_amount,
+    payment_method: paymentData.payment_type || 'onlinecc',
+    payment_date: paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date(),
+    transaction_id: paymentData.ChargeID,
+    status: 'completed',
+    billing_details: {
+      email: paymentData.Email || businessDoc.contact?.email,
+      company_name: businessDoc.name,
+      billing_address: {
+        street: paymentData['billing address'] || businessDoc.address?.street,
+        city: paymentData['billing city'] || businessDoc.address?.city,
+        state: paymentData['billing state'] || businessDoc.address?.state_name,
+        zipCode: paymentData['billing zip'] || businessDoc.address?.zipCode,
+        country: 'US'
+      }
+    },
+    public_id: businessDoc.public_id
+  };
+
+  await db.collection('payments').updateOne(
+    { payment_id: paymentId }, // Use payment_id as the unique identifier
+    {
+      $set: newPaymentDoc,
+      $setOnInsert: { created_at: new Date() }, // Set created_at only on insert
+      $currentDate: { updated_at: true } // Always update updated_at
+    },
+    { upsert: true } // This is the key change
+  );
+
+  console.log(`Successfully saved or updated reconciled payment for business ${businessId}`);
 
   const businessUpdateOps: any = { $set: { active: true, paid_listing: true } };
   if (paymentData.Email && !businessDoc.contact?.email) {
@@ -58,6 +91,7 @@ const reconcilePayment = async (body: { paymentId: string; businessId: string; p
 
   const bubbleUpdatePayload: any = { reconciled: true, pincode };
   if (!paymentData.Email && businessDoc.contact?.email) bubbleUpdatePayload.Email = businessDoc.contact.email;
+  if (!paymentData.Website && businessDoc.website) bubbleUpdatePayload.Website = businessDoc.website;
 
   await patchBubbleObject('payments', paymentId, bubbleUpdatePayload);
 
