@@ -16,6 +16,11 @@ interface FailedResult {
   reason: string;
 }
 
+interface FlaggedResult {
+  paymentId: string;
+  reason: string;
+}
+
 export const handleBatchReconcile = async (req: Request, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -27,9 +32,11 @@ export const handleBatchReconcile = async (req: Request, res: Response) => {
   const results: {
     reconciled: ReconciledResult[];
     failed: FailedResult[];
+    flagged_for_review: FlaggedResult[];
   } = {
     reconciled: [],
     failed: [],
+    flagged_for_review: [],
   };
 
   for (const paymentId of paymentIds) {
@@ -50,7 +57,9 @@ export const handleBatchReconcile = async (req: Request, res: Response) => {
         });
         results.reconciled.push({ paymentId, matchScore: potentialMatches[0].matchScore });
       } else {
-        results.failed.push({ paymentId, reason: 'No match found or score too low.' });
+        // --- FIX: Flag the record in Bubble for manual review ---
+        await bubbleService.patchBubbleObject('payments', paymentId, { needs_manual_review: true });
+        results.flagged_for_review.push({ paymentId, reason: 'Score too low for auto-reconciliation.' });
       }
     } catch (error: any) { // Type the error to handle it safely
       results.failed.push({ paymentId, reason: error.message });
