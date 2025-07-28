@@ -15,35 +15,73 @@ const findAndScoreMatches = async (paymentData: any) => {
   const config = getMatchConfig();
   const queryConditions: any[] = [];
 
+  // OPTIMIZATION 1: Build more efficient query conditions
   for (const field of config.fields) {
     const paymentValue = paymentData[field.paymentField];
     if (paymentValue) {
       const value = String(paymentValue);
       let condition: any = {};
-      switch (field.queryType) {
-        case 'exact':
-        case 'exact-in-array':
-          condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
-          break;
-        case 'regex':
-          condition[field.dbField] = { $regex: value, $options: 'i' };
-          break;
-        case 'regex-normalized':
-          condition[field.dbField] = { $regex: normalizeRootDomain(value), $options: 'i' };
-          break;
+
+      // Use direct match for fields with a case-insensitive index (collation)
+      if (field.useCollation || field.queryType === 'exact') {
+        condition[field.dbField] = value;
+
+      // Query the pre-normalized website field directly
+      } else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
+        condition['website_normalized'] = normalizeRootDomain(value);
+
+      } else if (field.queryType === 'regex') {
+        condition[field.dbField] = { $regex: value, $options: 'i' };
+
+      } else if (field.queryType === 'exact-in-array') {
+         condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
       }
-      queryConditions.push(condition);
+      // Only add condition if it's not empty
+      if (Object.keys(condition).length > 0) {
+        queryConditions.push(condition);
+      }
     }
   }
 
   if (queryConditions.length === 0) return [];
   const finalQuery = { $or: queryConditions };
 
-  console.log('--- MongoDB Query: ---');
+  console.log('--- MongoDB Aggregation Pipeline ($match stage): ---');
   console.log(JSON.stringify(finalQuery, null, 2));
-  console.log('----------------------');
+  console.log('--------------------------------------------------');
 
-  const matches = await businessesCollection.find(finalQuery).limit(50).toArray();
+  // OPTIMIZATION 2: Use an aggregation pipeline to solve the N+1 problem
+  const aggregationPipeline = [
+    {
+      // The $match stage uses indexes, just like find()
+      $match: finalQuery
+    },
+    {
+      // Limit early to reduce the workload for subsequent stages
+      $limit: 50
+    },
+    {
+      // $lookup performs a left outer join to the 'payments' collection
+      $lookup: {
+        from: 'payments',
+        localField: 'business_id', // field from the 'business' collection
+        foreignField: 'business_id', // field from the 'payments' collection
+        as: 'linkedPayments' // output array field name
+      }
+    },
+    {
+      // Add a field for the count of linked payments
+      $addFields: {
+        linkedPaymentsCount: { $size: '$linkedPayments' }
+      }
+    }
+  ];
+
+  // Execute the aggregation pipeline with the case-insensitive collation
+  const matches = await businessesCollection.aggregate(aggregationPipeline, {
+    // This tells MongoDB to use the case-insensitive indexes where applicable
+    collation: { locale: 'en', strength: 2 }
+  }).toArray();
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
 
@@ -51,7 +89,8 @@ const findAndScoreMatches = async (paymentData: any) => {
   const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
 
   for (const business of matches) {
-    const linkedPaymentsCount = await db.collection('payments').countDocuments({ business_id: business.business_id });
+    // The count is now available directly on the business object from the aggregation
+    const linkedPaymentsCount = business.linkedPaymentsCount;
 
     if (business.campaign_list && business.campaign_list.length > 0) {
       for (const campaign of business.campaign_list) {
