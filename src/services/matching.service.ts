@@ -33,11 +33,14 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
       // Source-specific query modification
       if (source === 'bubble') {
         if (field.dbField === 'campaign_list.pin_code') {
-          continue; // For Bubble, skip the broad regex on the campaign list
+          // For Bubble, use the regex match on the campaign list
+        } else if (field.dbField === 'old_pin_code') {
+          // For Bubble, skip the direct match on old_pin_code
+          continue;
         }
-        if (field.dbField === 'old_pin_code') {
-          // For Bubble, use an exact, case-sensitive match on old_pin_code
-          queryConditions.push({ [field.dbField]: String(paymentValue) });
+      } else { // 'domainNetworks' or 'direct'
+        if (field.dbField === 'campaign_list.pin_code') {
+          // For non-Bubble sources, skip the regex on the campaign list
           continue;
         }
       }
@@ -138,6 +141,10 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
             scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: rules.recentMailing.weight, matched: true });
           } else if (diffDays < 0) {
             scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: rules.mailedAfterPayment.weight, matched: true });
+          } else if (diffDays > rules.recentMailing.windowDays.max) {
+            if (rules.oldMailing?.weight) {
+              scoreBreakdown.push({ field: 'Old Mailing', value: true, weight: rules.oldMailing.weight, matched: true });
+            }
           }
         }
 
