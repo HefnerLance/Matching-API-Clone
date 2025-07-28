@@ -1,82 +1,139 @@
-const fs = require('fs');
-const path = require('path');
+import * as fs from 'fs';
+import * as path from 'path';
 
-let matchConfig: any;
+// --- Type Definitions for Match Configuration ---
+
+interface MatchFieldRule {
+  paymentField: string;
+  dbField: string;
+  queryType: 'exact' | 'exact-in-array' | 'regex' | 'regex-normalized';
+  weight: number;
+  useCollation?: boolean;
+}
+
+interface StructuralPenalty {
+  condition: string;
+  dbField: string;
+  check: 'isNullOrEmpty';
+  weight: number;
+}
+
+interface MatchConfig {
+  fields: MatchFieldRule[];
+  temporalRules: any; // Define more strictly if the structure is known
+  structuralPenalties: StructuralPenalty[];
+}
+
+// --- Module Variables ---
+
+let matchConfig: MatchConfig;
 const configPath = path.resolve(process.cwd(), 'match_config.json');
 
-const loadConfig = () => {
+// --- Core Functions ---
+
+/**
+ * Loads the matching configuration from the match_config.json file.
+ * If the file doesn't exist or is invalid, it uses a default fallback.
+ */
+const loadConfig = (): void => {
   try {
     const rawData = fs.readFileSync(configPath, 'utf-8');
     matchConfig = JSON.parse(rawData);
     console.log('Successfully loaded matching configuration.');
   } catch (error) {
     console.error('Failed to load match_config.json. Using default fallback.', error);
+    // Provide a default structure to prevent runtime errors
     matchConfig = { fields: [], temporalRules: {}, structuralPenalties: [] };
   }
 };
 
-const updateMatchConfig = (newConfig: any) => {
-    try {
-        fs.writeFileSync(configPath, JSON.stringify(newConfig, null, 2), 'utf-8');
-    } catch (error) {
-        console.error("Error writing to match_config.json", error);
-        throw new Error("Failed to write configuration file.");
-    }
-}
-
-const patchMatchConfig = (ruleType: any, identifier: any, propertyToUpdate: any, newValue: any) => {
-    const currentConfig = getMatchConfig();
-    let ruleFound = false;
-
-    if (ruleType === 'field' && currentConfig.fields) {
-        const ruleIndex = currentConfig.fields.findIndex((rule: any) => rule.paymentField === identifier);
-        if (ruleIndex !== -1) {
-            (currentConfig.fields[ruleIndex] as any)[propertyToUpdate] = newValue;
-            ruleFound = true;
-        }
-    } else if (ruleType === 'penalty' && currentConfig.structuralPenalties) {
-        // FIX: Added a check to ensure structuralPenalties exists before using it.
-        const ruleIndex = currentConfig.structuralPenalties.findIndex((rule: any) => rule.condition === identifier);
-        if (ruleIndex !== -1) {
-            (currentConfig.structuralPenalties[ruleIndex] as any)[propertyToUpdate] = newValue;
-            ruleFound = true;
-        }
-    }
-
-    if (!ruleFound) {
-        throw new Error(`Configuration rule of type '${ruleType}' with identifier '${identifier}' not found.`);
-    }
-
-    updateMatchConfig(currentConfig);
+/**
+ * Writes the entire provided configuration object to the match_config.json file.
+ * @param newConfig - The complete new configuration object.
+ */
+export const updateMatchConfig = (newConfig: MatchConfig): void => {
+  try {
+    fs.writeFileSync(configPath, JSON.stringify(newConfig, null, 2), 'utf-8');
+    // The file watcher will automatically reload the config
+  } catch (error) {
+    console.error("Error writing to match_config.json", error);
+    throw new Error("Failed to write configuration file.");
+  }
 };
 
+/**
+ * Updates a single property of a specific rule within the configuration.
+ * @param ruleType - The type of rule to patch ('field' or 'penalty').
+ * @param identifier - The unique identifier for the rule (e.g., paymentField or condition).
+ * @param propertyToUpdate - The key of the property to change.
+ * @param newValue - The new value for the property.
+ */
+export const patchMatchConfig = (ruleType: 'field' | 'penalty', identifier: string, propertyToUpdate: string, newValue: any): void => {
+  const currentConfig = getMatchConfig();
+  let ruleFound = false;
+
+  if (ruleType === 'field' && currentConfig.fields) {
+    const ruleIndex = currentConfig.fields.findIndex(rule => rule.paymentField === identifier);
+    if (ruleIndex !== -1) {
+      (currentConfig.fields[ruleIndex] as any)[propertyToUpdate] = newValue;
+      ruleFound = true;
+    }
+  } else if (ruleType === 'penalty' && currentConfig.structuralPenalties) {
+    const ruleIndex = currentConfig.structuralPenalties.findIndex(rule => rule.condition === identifier);
+    if (ruleIndex !== -1) {
+      (currentConfig.structuralPenalties[ruleIndex] as any)[propertyToUpdate] = newValue;
+      ruleFound = true;
+    }
+  }
+
+  if (!ruleFound) {
+    throw new Error(`Configuration rule of type '${ruleType}' with identifier '${identifier}' not found.`);
+  }
+
+  updateMatchConfig(currentConfig);
+};
+
+/**
+ * Returns the currently loaded matching configuration.
+ * @returns The match configuration object.
+ */
+export const getMatchConfig = (): MatchConfig => matchConfig;
+
+// --- String Utility Functions ---
+
+/**
+ * Normalizes a URL by removing protocol, www prefix, and trailing slashes.
+ * @param url - The URL string to normalize.
+ * @returns The normalized URL string.
+ */
+export const normalizeWebsite = (url: string): string => {
+  if (!url) return '';
+  return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
+};
+
+/**
+ * Extracts the root domain (e.g., 'example.com') from a URL.
+ * @param url - The URL string.
+ * @returns The root domain string.
+ */
+export const normalizeRootDomain = (url: string): string => {
+  if (!url) return '';
+  const normalized = normalizeWebsite(url);
+  // This regex handles common TLDs and second-level domains like .co.uk
+  const match = normalized.match(/[^./]+\.[^./]+$/);
+  return match ? match[0] : normalized;
+};
+
+
+// --- Initialization and File Watching ---
+
+// Load the configuration when the module is first imported
 loadConfig();
 
-fs.watchFile(configPath, (curr: any, prev: any) => {
+// Watch the config file for changes and reload it automatically
+fs.watchFile(configPath, (curr, prev) => {
   if (curr.mtime !== prev.mtime) {
     console.log('match_config.json changed. Reloading...');
     loadConfig();
   }
 });
-
-const getMatchConfig = () => matchConfig;
-
-const normalizeWebsite = (url: any) => {
-    if (!url) return '';
-    return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
-};
-
-const normalizeRootDomain = (url: any) => {
-    if (!url) return '';
-    const normalized = normalizeWebsite(url);
-    const match = normalized.match(/[^.]+\.[^.]+$/);
-    return match ? match[0] : normalized;
-};
-
-module.exports = {
-  getMatchConfig,
-  updateMatchConfig,
-  patchMatchConfig,
-  normalizeWebsite,
-  normalizeRootDomain
-};

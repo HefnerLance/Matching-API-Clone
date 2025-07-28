@@ -1,82 +1,91 @@
 import { Request, Response } from 'express';
 import { validationResult } from 'express-validator';
-const matchingService = require('../services/matching.service');
-const bubbleService = require('../services/bubble.service');
+import { findAndScoreMatches } from '../services/matching.service';
+import { fetchFromBubble, reconcileBubblePayment, patchToBubble } from '../services/bubble.service';
+import { fetchFromDomainNetworks, reconcileDomainNetworksPayment } from '../services/domainNetworks.service';
 
 const HIGH_SCORE_THRESHOLD = 175;
-const BATCH_SIZE = 10; // Set a safe batch size to avoid rate limits
+const BATCH_SIZE = 10;
 
-// Define interfaces for our result objects
-interface ReconciledResult {
+// --- Helper Interfaces ---
+interface PaymentToProcess {
   paymentId: string;
-  matchScore: number;
+  source: 'bubble' | 'domainNetworks';
 }
 
-interface FailedResult {
-  paymentId: string;
-  reason: string;
-}
+/**
+ * Processes a single payment, dynamically calling the correct service based on its source.
+ * @param payment The payment object containing the ID and source.
+ * @returns A structured result object indicating the outcome.
+ */
+const processPayment = async (payment: PaymentToProcess): Promise<{ status: string, paymentId: string, [key: string]: any }> => {
+  const { paymentId, source } = payment;
+  try {
+    let paymentData;
+    let reconcileFn;
+    let patchFn;
 
-interface FlaggedResult {
-  paymentId: string;
-  reason: string;
-}
-
-// This function processes a single payment and returns a structured result
-const processPayment = async (paymentId: string) => {
-    try {
-        const paymentData = await bubbleService.fetchPaymentById(paymentId);
-        if (!paymentData) {
-            return { status: 'failed', paymentId, reason: 'Payment not found in Bubble.' };
-        }
-
-        const potentialMatches = await matchingService.findAndScoreMatches(paymentData);
-
-        if (potentialMatches.length > 0 && potentialMatches[0].matchScore >= HIGH_SCORE_THRESHOLD) {
-            await bubbleService.reconcilePayment({
-                paymentId,
-                businessId: potentialMatches[0].businessId,
-                pincode: paymentData.pincode,
-            });
-            return { status: 'reconciled', paymentId, matchScore: potentialMatches[0].matchScore };
-        } else {
-            await bubbleService.patchBubbleObject('payments', paymentId, { needs_manual_review: true });
-            return { status: 'flagged', paymentId, reason: 'Score too low for auto-reconciliation.' };
-        }
-    } catch (error: any) {
-        return { status: 'failed', paymentId, reason: error.message };
+    // Choose the correct service functions based on the source
+    if (source === 'bubble') {
+      paymentData = await fetchFromBubble(paymentId);
+      reconcileFn = reconcileBubblePayment;
+      patchFn = patchToBubble;
+    } else {
+      paymentData = await fetchFromDomainNetworks(paymentId);
+      reconcileFn = reconcileDomainNetworksPayment;
+      patchFn = (type: string, id: string, payload: object) => Promise.resolve(); // Assuming DN doesn't need flagging yet
     }
+
+    if (!paymentData) {
+      return { status: 'failed', paymentId, reason: `Payment not found in ${source}.` };
+    }
+
+    const potentialMatches = await findAndScoreMatches(paymentData, source);
+
+    if (potentialMatches.length > 0 && potentialMatches[0].matchScore >= HIGH_SCORE_THRESHOLD) {
+      await reconcileFn({
+        paymentId,
+        businessId: potentialMatches[0].businessId,
+        pincode: paymentData.pincode,
+      });
+      return { status: 'reconciled', paymentId, matchScore: potentialMatches[0].matchScore };
+    } else {
+      await patchFn('payments', paymentId, { needs_manual_review: true });
+      return { status: 'flagged', paymentId, reason: 'Score too low for auto-reconciliation.' };
+    }
+  } catch (error: any) {
+    console.error(`Failed to process payment ${paymentId} from ${source}:`, error);
+    return { status: 'failed', paymentId, reason: error.message };
+  }
 };
 
-export const handleBatchReconcile = async (req: Request, res: Response) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-    }
+/**
+ * Handles the /batch/reconcile endpoint.
+ */
+export const handleBatchReconcile = async (req: Request, res: Response): Promise<void> => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ errors: errors.array() });
+    return;
+  }
 
-    const { paymentIds } = req.body;
-    const allResults = [];
+  const paymentsToProcess: PaymentToProcess[] = req.body;
+  const allResults: { status: string, paymentId: string, [key: string]: any }[] = [];
 
-    // Process the paymentIds in smaller, controlled batches
-    for (let i = 0; i < paymentIds.length; i += BATCH_SIZE) {
-        const batch = paymentIds.slice(i, i + BATCH_SIZE);
-        console.log(`Processing batch of ${batch.length} payments...`);
+  for (let i = 0; i < paymentsToProcess.length; i += BATCH_SIZE) {
+    const batch = paymentsToProcess.slice(i, i + BATCH_SIZE);
+    console.log(`Processing batch of ${batch.length} payments...`);
 
-        const batchPromises = batch.map(processPayment);
-        const settledBatchResults = await Promise.all(batchPromises);
-        allResults.push(...settledBatchResults);
-    }
+    const batchPromises = batch.map(processPayment);
+    const settledBatchResults = await Promise.all(batchPromises);
+    allResults.push(...settledBatchResults);
+  }
 
-    // Categorize the final results
-    const finalResults = {
-        reconciled: allResults.filter(r => r.status === 'reconciled'),
-        failed: allResults.filter(r => r.status === 'failed'),
-        flagged_for_review: allResults.filter(r => r.status === 'flagged'),
-    };
+  const finalResults = {
+    reconciled: allResults.filter(r => r.status === 'reconciled'),
+    failed: allResults.filter(r => r.status === 'failed'),
+    flagged_for_review: allResults.filter(r => r.status === 'flagged'),
+  };
 
-    res.status(200).json(finalResults);
-};
-
-module.exports = {
-  handleBatchReconcile,
+  res.status(200).json(finalResults);
 };

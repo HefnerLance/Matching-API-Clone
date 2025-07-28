@@ -2,7 +2,7 @@ const { ObjectId } = require('mongodb');
 const { getDb } = require('../database');
 
 // Flags a business for audit, creating or updating its record in the audit_staging collection.
-const flagBusinessForAudit = async (body: { businessId: string; flag: string; actorId: string }) => {
+export const flagBusinessForAudit = async (body: { businessId: string; flag: string; actorId: string }) => {
   const { businessId, flag, actorId } = body;
   if (!ObjectId.isValid(businessId)) {
     throw new Error(`Invalid businessId format: ${businessId}`);
@@ -48,6 +48,3 @@ const flagBusinessForAudit = async (body: { businessId: string; flag: string; ac
   }
 };
 
-module.exports = {
-    flagBusinessForAudit
-}

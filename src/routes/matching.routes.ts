@@ -1,47 +1,66 @@
-const { Router } = require('express');
-const { body } = require('express-validator');
-const {
+import { Router } from 'express';
+import { body } from 'express-validator';
+import {
   handleMatchBusiness,
-  handleMatchById,
-  handleReconcilePayment,
+  handleMatchFromSource,
+  handleReconcileBubble,
+  handleReconcileDomainNetworks,
   handleFlagForAudit
-} = require('../controllers/matching.controller');
+} from '../controllers/matching.controller';
 
 const router = Router();
 
 /**
  * POST /api/v1/match-business
- * Finds potential business matches for a given set of fields.
+ * Finds potential business matches for a given set of fields sent directly in the body.
  */
 router.post('/match-business', handleMatchBusiness);
 
 /**
- * POST /api/v1/match-by-id
- * Finds matches by fetching the payment object directly from Bubble's Data API.
+ * POST /api/v1/match
+ * Fetches a payment object from a specified source ('bubble' or 'domainNetworks')
+ * by its ID and then finds potential matches.
  */
 router.post(
-  '/match-by-id',
-  [body('paymentId').isString().notEmpty()],
-  handleMatchById
+  '/match',
+  [
+    body('paymentId').isString().notEmpty(),
+    body('source').isIn(['bubble', 'domainNetworks']).withMessage('Source must be either "bubble" or "domainNetworks"'),
+  ],
+  handleMatchFromSource
 );
 
 /**
- * POST /api/v1/reconcile-payment
- * Confirms a match, saves a new reconciled payment document, and updates Bubble.
+ * POST /api/v1/reconcile/bubble
+ * Confirms a match for a Bubble payment, creating a reconciled payment record.
  */
 router.post(
-  '/reconcile-payment',
+  '/reconcile/bubble',
   [
     body('paymentId').isString().notEmpty(),
     body('businessId').isString().notEmpty(),
     body('pincode').isString().notEmpty(),
   ],
-  handleReconcilePayment
+  handleReconcileBubble
+);
+
+/**
+ * POST /api/v1/reconcile/domainnetworks
+ * Confirms a match for a DomainNetworks payment, creating a reconciled payment record.
+ */
+router.post(
+  '/reconcile/domainnetworks',
+  [
+    body('paymentId').isString().notEmpty(),
+    body('businessId').isString().notEmpty(),
+    body('pincode').isString().notEmpty(),
+  ],
+  handleReconcileDomainNetworks
 );
 
 /**
  * POST /api/v1/flag-for-audit
- * Creates or updates a document in the audit_staging collection.
+ * Creates or updates a document in the audit_staging collection for manual review.
  */
 router.post(
   '/flag-for-audit',
@@ -53,4 +72,4 @@ router.post(
   handleFlagForAudit
 );
 
-module.exports = router;
+export default router;

@@ -1,13 +1,15 @@
-const { MongoClient, Db } = require('mongodb');
-const config = require('./config');
+// src/database.ts
 
-let db: any;
+import { MongoClient, Db } from 'mongodb';
+import * as config from './config';
+
+let db: Db;
 
 /**
  * Connects to the MongoDB database.
  * This function should be called once when the server starts.
  */
-const connectToDatabase = async (): Promise<void> => {
+export const connectToDatabase = async (): Promise<void> => {
   try {
     const client = new MongoClient(config.mongo.uri);
     await client.connect();
@@ -23,14 +25,9 @@ const connectToDatabase = async (): Promise<void> => {
  * Returns the database instance.
  * @returns {Db} The MongoDB database instance.
  */
-const getDb = (): any => {
+export const getDb = (): Db => {
   if (!db) {
     throw new Error('Database not initialized. Call connectToDatabase first.');
   }
   return db;
 };
-
-module.exports = {
-    connectToDatabase,
-    getDb
-}

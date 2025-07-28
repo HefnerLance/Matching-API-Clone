@@ -1,42 +1,60 @@
-const { getDb } = require('../database');
-const { getMatchConfig, normalizeRootDomain, normalizeWebsite } = require('./config.service');
+import { getDb } from '../database';
+import { getMatchConfig, normalizeRootDomain, normalizeWebsite } from './config.service';
+import { Business, PotentialMatch, ScoreBreakdownItem } from '../types';
 
-const findAndScoreMatches = async (paymentData: any) => {
-  if (paymentData.pincode && !paymentData['Public business id']) {
+/**
+ * Finds potential business matches for a given payment data object, including building
+ * a query, running an aggregation, and scoring the results.
+ * @param paymentData The payment data, normalized by the controller.
+ * @param source The source of the payment ('bubble', 'domainNetworks', or 'direct').
+ * @returns A promise that resolves to an array of potential matches, sorted by score.
+ */
+export const findAndScoreMatches = async (paymentData: any, source: string): Promise<PotentialMatch[]> => {
+  // --- 1. Pre-computation and Setup ---
+  if (paymentData.pincode && !paymentData['public business id']) {
     const parts = paymentData.pincode.split('-');
     if (parts.length === 2) {
-      paymentData['Public business id'] = parts[1];
-      console.log(`Derived Public business id '${parts[1]}' from pincode.`);
+      paymentData['public business id'] = parts[1];
+      console.log(`Service derived Public business id '${parts[1]}' from pincode.`);
     }
   }
 
   const db = getDb();
-  const businessesCollection = db.collection('business');
+  const businessesCollection = db.collection<Business>('business');
   const config = getMatchConfig();
   const queryConditions: any[] = [];
 
-  // OPTIMIZATION 1: Build more efficient query conditions
+  // --- 2. Build Query Conditions from Config ---
   for (const field of config.fields) {
-    const paymentValue = paymentData[field.paymentField];
+    const paymentFieldKey = field.paymentField.toLowerCase().replace(/ /g, '_');
+    const paymentValue = paymentData[paymentFieldKey];
+
     if (paymentValue) {
+      // Source-specific query modification
+      if (source === 'bubble') {
+        if (field.dbField === 'campaign_list.pin_code') {
+          continue; // For Bubble, skip the broad regex on the campaign list
+        }
+        if (field.dbField === 'old_pin_code') {
+          // For Bubble, use an exact, case-sensitive match on old_pin_code
+          queryConditions.push({ [field.dbField]: String(paymentValue) });
+          continue;
+        }
+      }
+
       const value = String(paymentValue);
       let condition: any = {};
 
-      // Use direct match for fields with a case-insensitive index (collation)
       if (field.useCollation || field.queryType === 'exact') {
         condition[field.dbField] = value;
-
-      // Query the pre-normalized website field directly
       } else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
         condition['website_normalized'] = normalizeRootDomain(value);
-
       } else if (field.queryType === 'regex') {
         condition[field.dbField] = { $regex: value, $options: 'i' };
-
       } else if (field.queryType === 'exact-in-array') {
-         condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
+        condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
       }
-      // Only add condition if it's not empty
+
       if (Object.keys(condition).length > 0) {
         queryConditions.push(condition);
       }
@@ -46,61 +64,51 @@ const findAndScoreMatches = async (paymentData: any) => {
   if (queryConditions.length === 0) return [];
   const finalQuery = { $or: queryConditions };
 
-  console.log('--- MongoDB Aggregation Pipeline ($match stage): ---');
+  console.log('--- Service executing MongoDB Aggregation with $match: ---');
   console.log(JSON.stringify(finalQuery, null, 2));
-  console.log('--------------------------------------------------');
+  console.log('---------------------------------------------------------');
 
-  // OPTIMIZATION 2: Use an aggregation pipeline to solve the N+1 problem
+  // --- 3. Execute Aggregation Pipeline ---
   const aggregationPipeline = [
+    { $match: finalQuery },
+    { $limit: 50 },
     {
-      // The $match stage uses indexes, just like find()
-      $match: finalQuery
-    },
-    {
-      // Limit early to reduce the workload for subsequent stages
-      $limit: 50
-    },
-    {
-      // $lookup performs a left outer join to the 'payments' collection
       $lookup: {
         from: 'payments',
-        localField: 'business_id', // field from the 'business' collection
-        foreignField: 'business_id', // field from the 'payments' collection
-        as: 'linkedPayments' // output array field name
+        localField: 'business_id',
+        foreignField: 'business_id',
+        as: 'linkedPayments'
       }
     },
     {
-      // Add a field for the count of linked payments
       $addFields: {
         linkedPaymentsCount: { $size: '$linkedPayments' }
       }
     }
   ];
 
-  // Execute the aggregation pipeline with the case-insensitive collation
-  const matches = await businessesCollection.aggregate(aggregationPipeline, {
-    // This tells MongoDB to use the case-insensitive indexes where applicable
+  const matches: any[] = await businessesCollection.aggregate(aggregationPipeline, {
     collation: { locale: 'en', strength: 2 }
   }).toArray();
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
 
-  const potentialMatches: any[] = [];
-  const paymentDate = paymentData['Date Received'] ? new Date(paymentData['Date Received']) : new Date();
+  // --- 4. Score Each Match ---
+  const potentialMatches: PotentialMatch[] = [];
+  const paymentDate = paymentData['date received'] ? new Date(paymentData['date received']) : new Date();
 
   for (const business of matches) {
-    // The count is now available directly on the business object from the aggregation
     const linkedPaymentsCount = business.linkedPaymentsCount;
 
     if (business.campaign_list && business.campaign_list.length > 0) {
+      // Logic for businesses with campaigns
       for (const campaign of business.campaign_list) {
-        const scoreBreakdown: any[] = [];
-        const configFields = config.fields;
-        const temporalRules = config.temporalRules;
-        const structuralPenalties = config.structuralPenalties || [];
+        const scoreBreakdown: ScoreBreakdownItem[] = [];
 
-        for (const rule of configFields) {
-          const paymentValue = paymentData[rule.paymentField];
+        // A. Field-based scoring
+        for (const rule of config.fields) {
+          const paymentFieldKey = rule.paymentField.toLowerCase().replace(/ /g, '_');
+          const paymentValue = paymentData[paymentFieldKey];
           let isMatch = false;
 
           if (paymentValue) {
@@ -112,7 +120,7 @@ const findAndScoreMatches = async (paymentData: any) => {
             } else if (rule.dbField.includes('.')) {
               const [parent, child] = rule.dbField.split('.');
               const businessParent = (business as any)[parent];
-              if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+              if (businessParent?.[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
             } else {
               const businessValue = (business as any)[rule.dbField];
               if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
@@ -121,17 +129,20 @@ const findAndScoreMatches = async (paymentData: any) => {
           scoreBreakdown.push({ field: rule.paymentField, value: paymentValue, weight: rule.weight, matched: isMatch });
         }
 
+        // B. Temporal scoring
         if (campaign.mailed_on) {
-            const mailDate = new Date(campaign.mailed_on);
-            const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
-            if (diffDays >= temporalRules.recentMailing.windowDays.min && diffDays <= temporalRules.recentMailing.windowDays.max) {
-                scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: temporalRules.recentMailing.weight, matched: true });
-            } else if (diffDays < 0) {
-                scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: temporalRules.mailedAfterPayment.weight, matched: true });
-            }
+          const mailDate = new Date(campaign.mailed_on);
+          const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
+          const rules = config.temporalRules;
+          if (diffDays >= rules.recentMailing.windowDays.min && diffDays <= rules.recentMailing.windowDays.max) {
+            scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: rules.recentMailing.weight, matched: true });
+          } else if (diffDays < 0) {
+            scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: rules.mailedAfterPayment.weight, matched: true });
+          }
         }
 
-        for (const penalty of structuralPenalties) {
+        // C. Structural penalty scoring
+        for (const penalty of config.structuralPenalties || []) {
           if (penalty.check === 'isNullOrEmpty') {
             const businessValue = (business as any)[penalty.dbField];
             if (!businessValue || (Array.isArray(businessValue) && businessValue.length === 0)) {
@@ -158,31 +169,31 @@ const findAndScoreMatches = async (paymentData: any) => {
         });
       }
     } else {
-      const scoreBreakdown: any[] = [];
-      const configFields = config.fields;
-      const structuralPenalties = config.structuralPenalties || [];
+      // Logic for businesses without campaigns (direct matches)
+      const scoreBreakdown: ScoreBreakdownItem[] = [];
 
-      for (const rule of configFields) {
+      for (const rule of config.fields) {
         if (rule.dbField === 'campaign_list.pin_code') continue;
-        const paymentValue = paymentData[rule.paymentField];
+        const paymentFieldKey = rule.paymentField.toLowerCase().replace(/ /g, '_');
+        const paymentValue = paymentData[paymentFieldKey];
         let isMatch = false;
         if (paymentValue) {
-            const pvLower = String(paymentValue).toLowerCase();
-            if (rule.paymentField === 'Website' && business.website) {
-                if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
-            } else if (rule.dbField.includes('.')) {
-                const [parent, child] = rule.dbField.split('.');
-                const businessParent = (business as any)[parent];
-                if (businessParent && businessParent[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
-            } else {
-                const businessValue = (business as any)[rule.dbField];
-                if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
-            }
+          const pvLower = String(paymentValue).toLowerCase();
+          if (rule.paymentField === 'Website' && business.website) {
+            if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
+          } else if (rule.dbField.includes('.')) {
+            const [parent, child] = rule.dbField.split('.');
+            const businessParent = (business as any)[parent];
+            if (businessParent?.[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+          } else {
+            const businessValue = (business as any)[rule.dbField];
+            if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
+          }
         }
         scoreBreakdown.push({ field: rule.paymentField, value: paymentValue, weight: rule.weight, matched: isMatch });
       }
 
-      for (const penalty of structuralPenalties) {
+      for (const penalty of config.structuralPenalties || []) {
         if (penalty.check === 'isNullOrEmpty') {
           const businessValue = (business as any)[penalty.dbField];
           if (!businessValue || (Array.isArray(businessValue) && businessValue.length === 0)) {
@@ -209,14 +220,11 @@ const findAndScoreMatches = async (paymentData: any) => {
     }
   }
 
+  // --- 5. Sort and Return ---
   console.log('--- Match Scores (before sorting): ---');
   potentialMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
   console.log('----------------------------------------');
 
   potentialMatches.sort((a, b) => b.matchScore - a.matchScore);
   return potentialMatches;
-};
-
-module.exports = {
-  findAndScoreMatches
 };

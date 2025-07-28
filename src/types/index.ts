@@ -110,3 +110,22 @@ export interface AuditDocument extends Business {
     status: string;
     paid_listing?: boolean; // Corrected typo
 }
+export interface MappedPaymentData {
+  payment_id: string;
+  payment_amount?: number;
+  payment_type?: string;
+  payment_date?: string | Date;
+  transaction_id?: string;
+  email?: string;
+  billing_address?: {
+    street?: string;
+    city?: string;
+    state?: string;
+    zipCode?: string;
+  };
+}
+export interface ReconciliationBody {
+  paymentId: string;
+  businessId: string;
+  pincode: string;
+}

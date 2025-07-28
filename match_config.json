@@ -23,7 +23,14 @@
       "dbField": "public_id",
       "queryType": "exact",
       "weight": 80
-    }
+    },
+    {
+  "paymentField": "old_pin_code",
+  "dbField": "old_pin_code",
+  "queryType": "exact",
+  "weight": 100,
+  "useCollation": true
+}
   ],
   "temporalRules": {
     "recentMailing": {

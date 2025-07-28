@@ -1,25 +1,40 @@
-const dotenv = require('dotenv');
+import dotenv from 'dotenv';
 
+// Load environment variables from a .env file at the project root
 dotenv.config();
 
-// DEBUG: Log environment variables to check if .env is loaded
+// DEBUG: Log environment variables to check if .env is loaded correctly
 console.log('--- Checking Environment Variables ---');
-console.log('PORT from .env:', process.env.PORT); // Added PORT log for better debugging
+console.log('PORT from .env:', process.env.PORT);
 console.log('DB_NAME from .env:', process.env.DB_NAME);
-console.log('MONGO_URI from .env is set:', !!process.env.MONGO_URI); // Log if the URI is set, but not the URI itself for security
+console.log('MONGO_URI from .env is set:', !!process.env.MONGO_URI);
 console.log('------------------------------------');
 
+/**
+ * Application port.
+ */
+export const port = process.env.PORT || 8080;
 
-const config = {
-  port: process.env.PORT || 3000,
-  mongo: {
-    uri: process.env.MONGO_URI || 'mongodb://localhost:27017',
-    dbName: process.env.DB_NAME || 'default_db',
-  },
-  bubble: {
-      apiKey: process.env.BUBBLE_API_KEY,
-      appUrl: process.env.BUBBLE_APP_URL,
-  }
+/**
+ * MongoDB connection settings.
+ */
+export const mongo = {
+  uri: process.env.MONGO_URI || 'mongodb://localhost:27017',
+  dbName: process.env.DB_NAME || 'business_matching_db'
 };
 
-module.exports = config;
+/**
+ * Configuration for the Bubble API.
+ */
+export const bubble = {
+  apiKey: process.env.BUBBLE_API_KEY || '',
+  appUrl: process.env.BUBBLE_APP_URL || ''
+};
+
+/**
+ * Configuration for the DomainNetworks API.
+ */
+export const domainNetworks = {
+  apiKey: process.env.DN_KEY || '',
+  appUrl: process.env.DN_APP_URL || 'https://domainnetworks.com/api/1.1/obj'
+};

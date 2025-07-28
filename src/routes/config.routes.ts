@@ -1,5 +1,5 @@
-const { Router } = require('express');
-const { handleGetConfig, handleUpdateConfig, handlePatchConfig } = require('../controllers/config.controller');
+import { Router } from 'express';
+import { handleGetConfig, handleUpdateConfig, handlePatchConfig } from '../controllers/config.controller';
 
 const router = Router();
 
@@ -21,4 +21,4 @@ router.put('/match', handleUpdateConfig);
  */
 router.patch('/match', handlePatchConfig);
 
-module.exports = router;
+export default router;
