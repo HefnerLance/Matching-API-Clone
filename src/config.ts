@@ -9,6 +9,9 @@ console.log('PORT from .env:', process.env.PORT);
 console.log('DB_NAME from .env:', process.env.DB_NAME);
 console.log('MONGO_URI from .env is set:', !!process.env.MONGO_URI);
 console.log('------------------------------------');
+export const server = {
+  apiKey: process.env.API_KEY || ''
+};
 
 /**
  * Application port.

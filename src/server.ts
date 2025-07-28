@@ -9,6 +9,9 @@ import matchingRoutes from './routes/matching.routes';
 import configRoutes from './routes/config.routes';
 import batchRoutes from './routes/batch.routes';
 
+// Import the new authentication middleware
+import { requireApiKey } from './middleware/auth';
+
 /**
  * Finds the first non-internal IPv4 address of the machine.
  * @returns The local network IP or undefined.
@@ -19,7 +22,6 @@ const getLocalNetworkIp = (): string | undefined => {
     const networkInterface = nets[name];
     if (networkInterface) {
       for (const net of networkInterface) {
-        // Skip over non-IPv4 and internal (i.e. 127.0.0.1) addresses
         if (net.family === 'IPv4' && !net.internal) {
           return net.address;
         }
@@ -33,7 +35,6 @@ const getLocalNetworkIp = (): string | undefined => {
  * Initializes the database connection and starts the Express server.
  */
 const startServer = async (): Promise<void> => {
-  // Ensure the database is connected before starting the server
   await connectToDatabase();
 
   const app: Express = express();
@@ -43,18 +44,28 @@ const startServer = async (): Promise<void> => {
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
-  // Middleware to log incoming requests
   app.use((req: Request, res: Response, next: NextFunction) => {
     console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
     next();
   });
 
   // --- API Routes ---
-  app.use('/api/v1', matchingRoutes);
-  app.use('/api/v1/config', configRoutes);
-  app.use('/api/v1/batch', batchRoutes);
+  // Create a new router for all v1 API routes
+  const apiV1Router = express.Router();
 
-  // Health check endpoint
+  // Protect all routes under this router with the API key middleware
+  apiV1Router.use(requireApiKey);
+
+  // Mount your existing routes onto the protected router
+  apiV1Router.use('/', matchingRoutes);
+  apiV1Router.use('/config', configRoutes);
+  apiV1Router.use('/batch', batchRoutes);
+
+  // Mount the protected router to the main app
+  app.use('/api/v1', apiV1Router);
+
+
+  // Health check endpoint (unprotected)
   app.get('/health', (req: Request, res: Response) => {
     res.status(200).json({ status: 'UP' });
   });
