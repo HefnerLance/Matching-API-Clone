@@ -23,7 +23,6 @@ export const fetchFromDomainNetworks = async (paymentId: string): Promise<any> =
     console.error('Failed to fetch from DomainNetworks:', await response.text());
     return null;
   }
-  // Assuming DomainNetworks does not nest its response object like Bubble
   return response.json();
 };
 
@@ -65,7 +64,7 @@ const patchToDomainNetworks = async (type: string, id: string, payload: object):
 export const reconcileDomainNetworksPayment = async (body: ReconciliationBody): Promise<{ message: string }> => {
   const { paymentId, businessId, pincode } = body;
 
-  // 1. Fetch data from the source (DomainNetworks)
+  // 1. Fetch data from the source
   const rawPaymentData = await fetchFromDomainNetworks(paymentId);
   if (!rawPaymentData) {
     throw new Error('Payment to reconcile not found in DomainNetworks.');
@@ -74,32 +73,39 @@ export const reconcileDomainNetworksPayment = async (body: ReconciliationBody): 
   // 2. Find the corresponding business in the local database
   const businessDoc = await findBusinessById(businessId);
 
-  // 3. Map the raw source data to a standardized format
-  // NOTE: Adjust field names below based on the actual API response from DomainNetworks
+  // 3. Normalize the raw API data
+  const unwrappedData = rawPaymentData.response ? rawPaymentData.response : rawPaymentData;
+  const normalizedData: { [key: string]: any } = {};
+  for (const key in unwrappedData) {
+    if (Object.prototype.hasOwnProperty.call(unwrappedData, key)) {
+      normalizedData[key.toLowerCase().replace(/ /g, '_')] = unwrappedData[key];
+    }
+  }
+
+  // 4. Map the normalized data to a standardized format
   const paymentData: MappedPaymentData = {
     payment_id: paymentId,
-    payment_amount: rawPaymentData.amount, // Example: 'amount' instead of 'payment_amount'
-    payment_type: rawPaymentData.method, // Example: 'method' instead of 'payment_type'
-    payment_date: rawPaymentData.created_at, // Example: 'created_at' instead of 'Date Received'
-    transaction_id: rawPaymentData.transaction_id,
-    email: rawPaymentData.customer_email, // Example: 'customer_email' instead of 'Email'
+    payment_amount: normalizedData.payment_amount,
+    payment_type: normalizedData.payment_type,
+    payment_date: normalizedData.date_received,
+    transaction_id: normalizedData.chargeid,
+    email: normalizedData.email,
     billing_address: {
-      street: rawPaymentData.billing_street,
-      city: rawPaymentData.billing_city,
-      state: rawPaymentData.billing_state,
-      zipCode: rawPaymentData.billing_zip,
+      street: normalizedData.billing_address,
+      city: normalizedData.billing_city,
+      state: normalizedData.billing_state,
+      zipCode: normalizedData.billing_zip,
     }
   };
 
-  // 4. Use core functions to update local MongoDB collections
+  // 5. Use core functions to update local MongoDB collections
   await savePaymentToLocalDB(paymentData, businessDoc, pincode, 'domainNetworks');
 
   const emailToUpdate = paymentData.email && !businessDoc.contact?.email ? paymentData.email : null;
   await updateLocalBusinessRecords(businessId, emailToUpdate);
 
-  // 5. Construct the payload and patch the data back to the source (DomainNetworks)
+  // 6. Construct the payload and patch the data back to the source
   const updatePayload: any = { reconciled: true };
-  // Add any other fields you need to update in the DomainNetworks system
 
   await patchToDomainNetworks('payments', paymentId, updatePayload);
 
