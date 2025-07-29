@@ -21,32 +21,46 @@ interface PaymentToProcess {
 const processPayment = async (payment: PaymentToProcess): Promise<{ status: string, paymentId: string, [key: string]: any }> => {
   const { paymentId, source } = payment;
   try {
-    let paymentData;
+    let rawPaymentData;
     let reconcileFn;
     let patchFn;
 
     // Choose the correct service functions based on the source
     if (source === 'bubble') {
-      paymentData = await fetchFromBubble(paymentId);
+      rawPaymentData = await fetchFromBubble(paymentId);
       reconcileFn = reconcileBubblePayment;
       patchFn = patchToBubble;
     } else {
-      paymentData = await fetchFromDomainNetworks(paymentId);
+      rawPaymentData = await fetchFromDomainNetworks(paymentId);
       reconcileFn = reconcileDomainNetworksPayment;
-      patchFn = (type: string, id: string, payload: object) => Promise.resolve(); // Assuming DN doesn't need flagging yet
+      patchFn = (type: string, id: string, payload: object) => Promise.resolve(); // DN doesn't need flagging yet
     }
 
-    if (!paymentData) {
+    if (!rawPaymentData) {
       return { status: 'failed', paymentId, reason: `Payment not found in ${source}.` };
     }
 
-    const potentialMatches = await findAndScoreMatches(paymentData, source);
+    // FIX: Add the missing data normalization steps
+    const unwrappedData = rawPaymentData.response ? rawPaymentData.response : rawPaymentData;
+    const normalizedPaymentData: { [key: string]: any } = {};
+    for (const key in unwrappedData) {
+      if (Object.prototype.hasOwnProperty.call(unwrappedData, key)) {
+        normalizedPaymentData[key.toLowerCase().replace(/ /g, '_')] = unwrappedData[key];
+      }
+    }
+
+    if (normalizedPaymentData.pincode) {
+      normalizedPaymentData.old_pin_code = normalizedPaymentData.pincode;
+    }
+    // End of FIX
+
+    const potentialMatches = await findAndScoreMatches(normalizedPaymentData, source);
 
     if (potentialMatches.length > 0 && potentialMatches[0].matchScore >= HIGH_SCORE_THRESHOLD) {
       await reconcileFn({
         paymentId,
         businessId: potentialMatches[0].businessId,
-        pincode: paymentData.pincode,
+        pincode: potentialMatches[0].campaignPinCode, // Use the matched pin code for reconciliation
       });
       return { status: 'reconciled', paymentId, matchScore: potentialMatches[0].matchScore };
     } else {
