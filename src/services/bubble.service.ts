@@ -106,6 +106,12 @@ export const reconcileBubblePayment = async (body: ReconciliationBody): Promise<
   if (businessDoc.website) {
     bubbleUpdatePayload['mongo_website'] = businessDoc.website;
   }
+  if (businessDoc.name) {
+    bubbleUpdatePayload['mongo_name'] = businessDoc.name;
+  }
+  if (pincode) {
+    bubbleUpdatePayload['Customer Pin'] = pincode;
+  }
 
   const matchedCampaign = businessDoc.campaign_list.find((c: any) => c.pin_code === pincode);
   if (matchedCampaign?.pin_code?.includes('-')) {
