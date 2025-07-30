@@ -42,48 +42,42 @@ const startServer = async (): Promise<void> => {
   // --- Middleware Setup ---
   app.use(cors());
 
-  // This 'verify' function will run before JSON parsing.
-  // We use it to sanitize the raw body, replacing non-breaking spaces with regular spaces.
-  const rawBodySanitizer = (req: Request, res: Response, buf: Buffer, encoding: BufferEncoding) => {
-    if (buf && buf.length) {
-      const rawBody = buf.toString(encoding || 'utf8');
-      // Replace non-breaking space characters (\u00A0) with regular spaces (\u0020)
-      const sanitizedBody = rawBody.replace(/\u00A0/g, ' ');
-      // Overwrite the buffer with the sanitized body
-      (req as any).rawBody = sanitizedBody; // Save for logging
-      // IMPORTANT: We must re-encode the sanitized string back into a buffer for body-parser
-      (req as any).buffer = Buffer.from(sanitizedBody, 'utf8');
-    }
-  };
-
-  // We need to override the json parser to use our sanitized buffer
-  const customJsonParser = (req: Request, res: Response, next: NextFunction) => {
-      // If our sanitizer ran and created a new buffer, use it. Otherwise, use the original body.
-      if ((req as any).buffer) {
-          (req as any).body = JSON.parse((req as any).buffer.toString('utf8'));
-          next();
-      } else {
-          // Fallback to the default express.json() if our sanitizer didn't run
-          express.json()(req, res, next);
-      }
-  };
-
-
-  // Run the sanitizer first
+  // This middleware intercepts the raw request body to sanitize and fix it
+  // before the standard JSON parser attempts to read it.
   app.use((req, res, next) => {
-      const chunks: any[] = [];
-      req.on('data', chunk => {
-          chunks.push(chunk);
-      });
-      req.on('end', () => {
-          const buffer = Buffer.concat(chunks);
-          rawBodySanitizer(req, res, buffer, 'utf8');
-          next();
-      });
-  });
+    // Only apply this logic to the batch reconcile endpoint
+    if (req.originalUrl !== '/api/v1/batch/reconcile' || req.method !== 'POST') {
+      return express.json()(req, res, next);
+    }
 
-  // Then run our custom parser
-  app.use(customJsonParser);
+    const chunks: any[] = [];
+    req.on('data', chunk => {
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      try {
+        let rawBody = Buffer.concat(chunks).toString('utf8');
+        (req as any).rawBodyForLogging = rawBody; // Save original for logging
+
+        // 1. Sanitize non-breaking spaces
+        let sanitizedBody = rawBody.replace(/\u00A0/g, ' ');
+
+        // 2. Fix malformed array by wrapping with brackets if needed
+        const trimmedBody = sanitizedBody.trim();
+        if (!trimmedBody.startsWith('[') && !trimmedBody.endsWith(']')) {
+          sanitizedBody = `[${trimmedBody}]`;
+        }
+
+        // 3. Parse the fixed body and attach it to the request
+        req.body = JSON.parse(sanitizedBody);
+        next();
+      } catch (error) {
+        console.error('Failed to parse sanitized JSON body:', error);
+        res.status(400).json({ error: 'Malformed JSON in request body.' });
+      }
+    });
+  });
 
   app.use(express.urlencoded({ extended: true }));
 
@@ -91,8 +85,8 @@ const startServer = async (): Promise<void> => {
   app.use((req: Request, res: Response, next: NextFunction) => {
     let logMessage = `[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`;
 
-    if ((req as any).rawBody) {
-      logMessage += `\n--- SANITIZED REQUEST BODY ---\n${(req as any).rawBody}\n-----------------------------`;
+    if ((req as any).rawBodyForLogging) {
+      logMessage += `\n--- RAW REQUEST BODY ---\n${(req as any).rawBodyForLogging}\n-----------------------------`;
     }
     console.log(logMessage);
     next();
