@@ -100,19 +100,34 @@ export const reconcileBubblePayment = async (body: ReconciliationBody): Promise<
 
   // 5. Construct the payload and patch the data back to the source (Bubble)
   const bubbleUpdatePayload: any = { reconciled: true };
+
+  // Move original Bubble values to 'customer_' fields for archival.
+  // Note: Field names from Bubble API are case-sensitive.
+  if (rawPaymentData.PinCode) {
+    bubbleUpdatePayload['customer_pin'] = rawPaymentData.PinCode;
+  }
+  if (rawPaymentData.Name) {
+    bubbleUpdatePayload['customer_name'] = rawPaymentData.Name;
+  }
+  if (rawPaymentData.Website) {
+    bubbleUpdatePayload['customer_website'] = rawPaymentData.Website;
+  }
+
+  // Update original Bubble fields with the correct data from the matched businessDoc.
+  if (pincode) {
+    bubbleUpdatePayload.PinCode = pincode;
+  }
+  if (businessDoc.name) {
+    bubbleUpdatePayload.Name = businessDoc.name;
+  }
+  if (businessDoc.website) {
+    bubbleUpdatePayload.Website = businessDoc.website;
+  }
+
+  // Keep other existing updates
   if (!paymentData.email && businessDoc.contact?.email) {
     bubbleUpdatePayload.Email = businessDoc.contact.email;
   }
-  if (businessDoc.website) {
-    bubbleUpdatePayload['mongo_website'] = businessDoc.website;
-  }
-  if (businessDoc.name) {
-    bubbleUpdatePayload['mongo_name'] = businessDoc.name;
-  }
-  if (pincode) {
-    bubbleUpdatePayload['Customer Pin'] = pincode;
-  }
-
   const matchedCampaign = businessDoc.campaign_list.find((c: any) => c.pin_code === pincode);
   if (matchedCampaign?.pin_code?.includes('-')) {
     bubbleUpdatePayload['campaign-unique-id'] = matchedCampaign.pin_code.split('-')[0];
