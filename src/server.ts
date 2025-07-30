@@ -40,12 +40,31 @@ const startServer = async (): Promise<void> => {
   const app: Express = express();
 
   // --- Middleware Setup ---
-  app.use(cors());
-  app.use(express.json());
+   app.use(cors());
+
+  // ✅ START: ADD THIS CODE FOR DEBUGGING
+  // This 'verify' function will run before JSON parsing
+  const rawBodySaver = (req: Request, res: Response, buf: Buffer, encoding: BufferEncoding) => {
+    if (buf && buf.length) {
+      // Add a new property to the request object
+      (req as any).rawBody = buf.toString(encoding || 'utf8');
+    }
+  };
+  // ✅ END: ADD THIS CODE FOR DEBUGGING
+
+  // Pass the verify function to express.json
+  app.use(express.json({ verify: rawBodySaver }));
   app.use(express.urlencoded({ extended: true }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
-    console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
+    // ✅ START: MODIFY YOUR LOGGER
+    let logMessage = `[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`;
+    // If the raw body was saved, print it.
+    if ((req as any).rawBody) {
+      logMessage += `\n--- RAW REQUEST BODY ---\n${(req as any).rawBody}\n------------------------`;
+    }
+    console.log(logMessage);
+    // ✅ END: MODIFY YOUR LOGGER
     next();
   });
 
