@@ -106,8 +106,8 @@ export const reconcileBubblePayment = async (body: ReconciliationBody): Promise<
   if (rawPaymentData.pincode) {
     bubbleUpdatePayload['customer_pin'] = rawPaymentData.pincode;
   }
-  if (rawPaymentData.Name) {
-    bubbleUpdatePayload['customer_name'] = rawPaymentData.Name;
+  if (rawPaymentData.business_name) {
+    bubbleUpdatePayload['customer_name'] = rawPaymentData.business_name;
   }
   if (rawPaymentData.Website) {
     bubbleUpdatePayload['customer_website'] = rawPaymentData.Website;
@@ -118,14 +118,14 @@ export const reconcileBubblePayment = async (body: ReconciliationBody): Promise<
     bubbleUpdatePayload.pincode = pincode;
   }
   if (businessDoc.name) {
-    bubbleUpdatePayload.Name = businessDoc.name;
+    bubbleUpdatePayload.business_name = businessDoc.name;
   }
   if (businessDoc.website) {
     bubbleUpdatePayload.Website = businessDoc.website;
   }
 
   // Keep other existing updates
-  if (!paymentData.email && businessDoc.contact?.email) {
+  if (!paymentData.email && !businessDoc.contact?.email) {
     bubbleUpdatePayload.Email = businessDoc.contact.email;
   }
   const matchedCampaign = businessDoc.campaign_list.find((c: any) => c.pin_code === pincode);
