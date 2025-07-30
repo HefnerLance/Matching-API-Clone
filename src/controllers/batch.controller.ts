@@ -25,7 +25,6 @@ const processPayment = async (payment: PaymentToProcess): Promise<{ status: stri
     let reconcileFn;
     let patchFn;
 
-    // Choose the correct service functions based on the source
     if (source === 'bubble') {
       rawPaymentData = await fetchFromBubble(paymentId);
       reconcileFn = reconcileBubblePayment;
@@ -33,26 +32,25 @@ const processPayment = async (payment: PaymentToProcess): Promise<{ status: stri
     } else {
       rawPaymentData = await fetchFromDomainNetworks(paymentId);
       reconcileFn = reconcileDomainNetworksPayment;
-      patchFn = (type: string, id: string, payload: object) => Promise.resolve(); // DN doesn't need flagging yet
+      patchFn = (type: string, id: string, payload: object) => Promise.resolve();
     }
 
     if (!rawPaymentData) {
       return { status: 'failed', paymentId, reason: `Payment not found in ${source}.` };
     }
 
-    // FIX: Add the missing data normalization steps
     const unwrappedData = rawPaymentData.response ? rawPaymentData.response : rawPaymentData;
     const normalizedPaymentData: { [key: string]: any } = {};
     for (const key in unwrappedData) {
       if (Object.prototype.hasOwnProperty.call(unwrappedData, key)) {
-        normalizedPaymentData[key.toLowerCase().replace(/ /g, '_')] = unwrappedData[key];
+        // CORRECTED LINE: Ensure normalization matches the matching controller
+        normalizedPaymentData[key.toLowerCase()] = unwrappedData[key];
       }
     }
 
     if (normalizedPaymentData.pincode) {
       normalizedPaymentData.old_pin_code = normalizedPaymentData.pincode;
     }
-    // End of FIX
 
     const potentialMatches = await findAndScoreMatches(normalizedPaymentData, source);
 
@@ -60,7 +58,7 @@ const processPayment = async (payment: PaymentToProcess): Promise<{ status: stri
       await reconcileFn({
         paymentId,
         businessId: potentialMatches[0].businessId,
-        pincode: potentialMatches[0].campaignPinCode, // Use the matched pin code for reconciliation
+        pincode: potentialMatches[0].campaignPinCode,
       });
       return { status: 'reconciled', paymentId, matchScore: potentialMatches[0].matchScore };
     } else {
