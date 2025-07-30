@@ -106,6 +106,21 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
     if (business.campaign_list && business.campaign_list.length > 0) {
       // Logic for businesses with campaigns
       for (const campaign of business.campaign_list) {
+        // --- NEW: Filter campaigns by brand based on the payment source ---
+        if (source === 'domainNetworks') {
+          // For DomainNetworks source, only consider campaigns with the 'domainnetworks.com' brand.
+          if (campaign.brand !== 'domainnetworks.com') {
+            continue; // Skip to the next campaign
+          }
+        } else if (source === 'bubble') {
+          // For Bubble source, exclude campaigns with the 'domainnetworks.com' brand.
+          if (campaign.brand === 'domainnetworks.com') {
+            continue; // Skip to the next campaign
+          }
+        }
+        // For 'direct' source, no brand filtering is applied.
+        // --- End of new logic ---
+
         const scoreBreakdown: ScoreBreakdownItem[] = [];
 
         // A. Field-based scoring
