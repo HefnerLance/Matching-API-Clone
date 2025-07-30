@@ -103,8 +103,8 @@ export const reconcileBubblePayment = async (body: ReconciliationBody): Promise<
 
   // Move original Bubble values to 'customer_' fields for archival.
   // Note: Field names from Bubble API are case-sensitive.
-  if (rawPaymentData.PinCode) {
-    bubbleUpdatePayload['customer_pin'] = rawPaymentData.PinCode;
+  if (rawPaymentData.pincode) {
+    bubbleUpdatePayload['customer_pin'] = rawPaymentData.pincode;
   }
   if (rawPaymentData.Name) {
     bubbleUpdatePayload['customer_name'] = rawPaymentData.Name;
@@ -115,7 +115,7 @@ export const reconcileBubblePayment = async (body: ReconciliationBody): Promise<
 
   // Update original Bubble fields with the correct data from the matched businessDoc.
   if (pincode) {
-    bubbleUpdatePayload.PinCode = pincode;
+    bubbleUpdatePayload.pincode = pincode;
   }
   if (businessDoc.name) {
     bubbleUpdatePayload.Name = businessDoc.name;
