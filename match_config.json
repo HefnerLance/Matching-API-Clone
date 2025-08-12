@@ -10,7 +10,7 @@
       "paymentField": "Email",
       "dbField": "contact.email",
       "queryType": "exact",
-      "weight": 50
+      "weight": 30
     },
     {
       "paymentField": "pincode",
