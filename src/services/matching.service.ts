@@ -1,34 +1,21 @@
 import { getDb } from '../database';
 import { getMatchConfig, normalizeRootDomain, normalizeWebsite } from './config.service';
 import { Business, PotentialMatch, ScoreBreakdownItem } from '../types';
+
 function getPaymentValue(paymentData: Record<string, any>, field: { paymentField: string }) {
-  // Normalize the paymentField to match your existing underscore-lowercase scheme
+  // normalized_key: "Public business id" -> "public_business_id"
   const normalizedKey = field.paymentField.toLowerCase().replace(/ /g, '_');
-
-  // Try normalized form first (works for most fields)
-  if (normalizedKey in paymentData && paymentData[normalizedKey] != null) {
-    return paymentData[normalizedKey];
-  }
-
-  // Fallback: try the exact field name as it appears in Bubble exports
-  if (field.paymentField in paymentData && paymentData[field.paymentField] != null) {
-    return paymentData[field.paymentField];
-  }
-
-  // Nothing found
+  if (normalizedKey in paymentData && paymentData[normalizedKey] != null) return paymentData[normalizedKey];
+  if (field.paymentField in paymentData && paymentData[field.paymentField] != null) return paymentData[field.paymentField];
   return undefined;
 }
-/**
- * Finds potential business matches for a given payment data object, including building
- * a query, running an aggregation, and scoring the results.
- * @param paymentData The payment data, normalized by the controller.
- * @param source The source of the payment ('bubble', 'domainNetworks', or 'direct').
- * @returns A promise that resolves to an array of potential matches, sorted by score.
- */
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export const findAndScoreMatches = async (paymentData: any, source: string): Promise<PotentialMatch[]> => {
-  // --- 1. Pre-computation and Setup ---
+  // --- 1) Precompute ---
   if (paymentData.pincode && !paymentData['public business id']) {
-    const parts = paymentData.pincode.split('-');
+    const parts = String(paymentData.pincode).split('-');
     if (parts.length === 2) {
       paymentData['public business id'] = parts[1];
       console.log(`Service derived Public business id '${parts[1]}' from pincode.`);
@@ -38,81 +25,82 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
   const db = getDb();
   const businessesCollection = db.collection<Business>('business');
   const config = getMatchConfig();
-  const queryConditions: any[] = [];
 
-// --- 2. Build Query Conditions from Config ---
-const pinConds: any[] = [];      // campaign_list.pin_code
-const oldPinConds: any[] = [];   // old_pin_code
-const publicIdConds: any[] = []; // public_id
-const weakConds: any[] = [];     // email, website, etc.
+  // --- 2) Build query conditions (strong vs weak) ---
+  const pinConds: any[] = [];      // campaign_list.pin_code
+  const oldPinConds: any[] = [];   // old_pin_code
+  const publicIdConds: any[] = []; // public_id
+  const weakConds: any[] = [];     // email, website, etc.
 
-for (const field of config.fields) {
-  const raw = getPaymentValue(paymentData, field);
-  // treat empty strings / null / undefined as "no value"
-  if (raw === undefined || raw === null || raw === '') continue;
+  for (const field of config.fields) {
+    const paymentValue = getPaymentValue(paymentData, field);
+    if (paymentValue == null || paymentValue === '') continue;
 
-  // Source-specific skip/adjust (keep your prior intent)
-  if (source === 'bubble' && field.dbField === 'old_pin_code') {
-    continue; // Bubble: ignore old_pin_code
+    // Source-specific: skip old_pin_code for Bubble
+    if (source === 'bubble' && field.dbField === 'old_pin_code') continue;
+
+    const value = String(paymentValue);
+    let condition: any = {};
+
+    // Special-case: PIN uses direct equality (fast, uses index)
+    if (field.dbField === 'campaign_list.pin_code') {
+      condition['campaign_list.pin_code'] = value; // exact equality
+    }
+    // Special-case: website_normalized forced to UPPERCASE input
+    else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
+      const normalizedUpper = normalizeRootDomain(value).toUpperCase();
+      condition['website_normalized'] = normalizedUpper;
+    }
+    // Exact (or collation-backed equality)
+    else if (field.useCollation || field.queryType === 'exact') {
+      condition[field.dbField] = value;
+    }
+    // Generic regex (case-insensitive)
+    else if (field.queryType === 'regex') {
+      condition[field.dbField] = { $regex: value, $options: 'i' };
+    }
+    // Exact-in-array (keep anchored regex for non-pin cases if any arise)
+    else if (field.queryType === 'exact-in-array') {
+      condition[field.dbField] = { $regex: `^${escapeRegex(value)}$`, $options: 'i' };
+    }
+
+    if (!Object.keys(condition).length) continue;
+
+    // Bucket by strength
+    if (field.dbField === 'campaign_list.pin_code')       pinConds.push(condition);
+    else if (field.dbField === 'old_pin_code')            oldPinConds.push(condition);
+    else if (field.dbField === 'public_id')               publicIdConds.push(condition);
+    else                                                  weakConds.push(condition);
   }
 
-  const value = String(raw);
-  let condition: any = {};
-
-  // Build a single-field condition based on queryType
-  if (field.useCollation || field.queryType === 'exact') {
-    // exact compare (collation applied at aggregate() call)
-    condition[field.dbField] = value;
-  } else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
-    // you store normalized website in website_normalized
-    condition['website_normalized'] = normalizeRootDomain(value);
-  } else if (field.queryType === 'regex') {
-    condition[field.dbField] = { $regex: value, $options: 'i' };
-  } else if (field.queryType === 'exact-in-array') {
-    // anchor the whole value, case-insensitive
-    condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
+  if (!pinConds.length && !oldPinConds.length && !publicIdConds.length && !weakConds.length) {
+    return [];
   }
 
-  if (Object.keys(condition).length === 0) continue;
+  // Compose finalQuery:
+  // - Require all present strong keys (AND of OR-buckets)
+  // - Weak clues only narrow within that set
+  let finalQuery: any;
+  const strongAndParts: any[] = [];
+  if (pinConds.length)      strongAndParts.push({ $or: pinConds });
+  if (oldPinConds.length)   strongAndParts.push({ $or: oldPinConds });
+  if (publicIdConds.length) strongAndParts.push({ $or: publicIdConds });
 
-  // Bucket the condition
-  if (field.dbField === 'campaign_list.pin_code') {
-    pinConds.push(condition);
-  } else if (field.dbField === 'old_pin_code') {
-    oldPinConds.push(condition);
-  } else if (field.dbField === 'public_id') {
-    publicIdConds.push(condition);
+  if (strongAndParts.length) {
+    finalQuery = strongAndParts.length === 1 ? strongAndParts[0] : { $and: strongAndParts };
+    if (weakConds.length) {
+      finalQuery = { $and: [ finalQuery, { $or: weakConds } ] };
+    }
   } else {
-    weakConds.push(condition);
+    // No strong keys → fallback to OR of weak clues
+    finalQuery = { $or: weakConds };
   }
-}
 
-if (pinConds.length === 0 && oldPinConds.length === 0 && publicIdConds.length === 0 && weakConds.length === 0) {
-  return [];
-}
+  console.log('--- Service executing MongoDB Aggregation with $match: ---');
+  console.log(JSON.stringify(finalQuery, null, 2));
+  console.log('---------------------------------------------------------');
 
-// Compose finalQuery:
-// - If any strong keys exist, require all present strong groups (AND).
-// - Optionally AND an OR of weak clues to further narrow (but not widen).
-const strongAnd: any[] = [];
-if (pinConds.length) strongAnd.push({ $or: pinConds });
-if (oldPinConds.length) strongAnd.push({ $or: oldPinConds });
-if (publicIdConds.length) strongAnd.push({ $or: publicIdConds });
-
-let finalQuery: any;
-if (strongAnd.length) {
-  const strongClause = strongAnd.length === 1 ? strongAnd[0] : { $and: strongAnd };
-  finalQuery = weakConds.length ? { $and: [strongClause, { $or: weakConds }] } : strongClause;
-} else {
-  // No strong keys → fallback to weak OR (email/website/etc.)
-  finalQuery = { $or: weakConds };
-}
-
-console.log('--- Service executing MongoDB Aggregation with $match: ---');
-console.log(JSON.stringify(finalQuery, null, 2));
-console.log('---------------------------------------------------------');
-
-  // --- 3. Execute Aggregation Pipeline ---
+  // --- 3) Aggregation ---
   const aggregationPipeline = [
     { $match: finalQuery },
     { $limit: 50 },
@@ -124,20 +112,16 @@ console.log('---------------------------------------------------------');
         as: 'linkedPayments'
       }
     },
-    {
-      $addFields: {
-        linkedPaymentsCount: { $size: '$linkedPayments' }
-      }
-    }
+    { $addFields: { linkedPaymentsCount: { $size: '$linkedPayments' } } }
   ];
 
-  const matches: any[] = await businessesCollection.aggregate(aggregationPipeline, {
-    collation: { locale: 'en', strength: 2 }
-  }).toArray();
+  const matches: any[] = await businessesCollection
+    .aggregate(aggregationPipeline, { collation: { locale: 'en', strength: 2 } })
+    .toArray();
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
 
-  // --- 4. Score Each Match ---
+  // --- 4) Scoring (unchanged, with brand filter by source) ---
   const potentialMatches: PotentialMatch[] = [];
   const paymentDate = paymentData['date received'] ? new Date(paymentData['date received']) : new Date();
 
@@ -145,50 +129,38 @@ console.log('---------------------------------------------------------');
     const linkedPaymentsCount = business.linkedPaymentsCount;
 
     if (business.campaign_list && business.campaign_list.length > 0) {
-      // Logic for businesses with campaigns
       for (const campaign of business.campaign_list) {
-        // --- NEW: Filter campaigns by brand based on the payment source ---
-        if (source === 'domainNetworks') {
-          // For DomainNetworks source, only consider campaigns with the 'domainnetworks.com' brand.
-          if (campaign.brand !== 'domainnetworks.com') {
-            continue; // Skip to the next campaign
-          }
-        } else if (source === 'bubble') {
-          // For Bubble source, exclude campaigns with the 'domainnetworks.com' brand.
-          if (campaign.brand === 'domainnetworks.com') {
-            continue; // Skip to the next campaign
-          }
-        }
-        // For 'direct' source, no brand filtering is applied.
-        // --- End of new logic ---
+        // brand gating by source
+        if (source === 'domainNetworks' && campaign.brand !== 'domainnetworks.com') continue;
+        if (source === 'bubble' && campaign.brand === 'domainnetworks.com') continue;
 
         const scoreBreakdown: ScoreBreakdownItem[] = [];
 
-        // A. Field-based scoring
+        // A) Field-based scoring
         for (const rule of config.fields) {
-          const paymentFieldKey = rule.paymentField.toLowerCase().replace(/ /g, '_');
-          const paymentValue = paymentData[paymentFieldKey];
+          const pv = getPaymentValue(paymentData, rule);
           let isMatch = false;
 
-          if (paymentValue) {
-            const pvLower = String(paymentValue).toLowerCase();
+          if (pv != null && pv !== '') {
+            const pvLower = String(pv).toLowerCase();
             if (rule.paymentField === 'Website' && business.website) {
               if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
             } else if (rule.dbField === 'campaign_list.pin_code') {
-              isMatch = campaign.pin_code.toLowerCase() === pvLower;
+              isMatch = String(campaign.pin_code).toLowerCase() === pvLower;
             } else if (rule.dbField.includes('.')) {
               const [parent, child] = rule.dbField.split('.');
-              const businessParent = (business as any)[parent];
-              if (businessParent?.[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+              const parentObj = (business as any)[parent];
+              if (parentObj?.[child] && String(parentObj[child]).toLowerCase() === pvLower) isMatch = true;
             } else {
-              const businessValue = (business as any)[rule.dbField];
-              if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
+              const bval = (business as any)[rule.dbField];
+              if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
             }
           }
-          scoreBreakdown.push({ field: rule.paymentField, value: paymentValue, weight: rule.weight, matched: isMatch });
+
+          scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
         }
 
-        // B. Temporal scoring
+        // B) Temporal scoring
         if (campaign.mailed_on) {
           const mailDate = new Date(campaign.mailed_on);
           const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
@@ -197,18 +169,16 @@ console.log('---------------------------------------------------------');
             scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: rules.recentMailing.weight, matched: true });
           } else if (diffDays < 0) {
             scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: rules.mailedAfterPayment.weight, matched: true });
-          } else if (diffDays > rules.recentMailing.windowDays.max) {
-            if (rules.oldMailing?.weight) {
-              scoreBreakdown.push({ field: 'Old Mailing', value: true, weight: rules.oldMailing.weight, matched: true });
-            }
+          } else if (rules.oldMailing?.weight && diffDays > rules.recentMailing.windowDays.max) {
+            scoreBreakdown.push({ field: 'Old Mailing', value: true, weight: rules.oldMailing.weight, matched: true });
           }
         }
 
-        // C. Structural penalty scoring
+        // C) Structural penalties
         for (const penalty of config.structuralPenalties || []) {
           if (penalty.check === 'isNullOrEmpty') {
-            const businessValue = (business as any)[penalty.dbField];
-            if (!businessValue || (Array.isArray(businessValue) && businessValue.length === 0)) {
+            const bval = (business as any)[penalty.dbField];
+            if (!bval || (Array.isArray(bval) && bval.length === 0)) {
               scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
             }
           }
@@ -225,41 +195,40 @@ console.log('---------------------------------------------------------');
           public_id: business.public_id || null,
           matchScore: finalScore,
           matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
-          linkedPaymentsCount: linkedPaymentsCount,
+          linkedPaymentsCount,
           campaignPinCode: campaign.pin_code,
           campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
-          scoreBreakdown: scoreBreakdown,
+          scoreBreakdown
         });
       }
     } else {
-      // Logic for businesses without campaigns (direct matches)
+      // Direct matches (no campaigns)
       const scoreBreakdown: ScoreBreakdownItem[] = [];
 
       for (const rule of config.fields) {
         if (rule.dbField === 'campaign_list.pin_code') continue;
-        const paymentFieldKey = rule.paymentField.toLowerCase().replace(/ /g, '_');
-        const paymentValue = paymentData[paymentFieldKey];
+        const pv = getPaymentValue(paymentData, rule);
         let isMatch = false;
-        if (paymentValue) {
-          const pvLower = String(paymentValue).toLowerCase();
+        if (pv != null && pv !== '') {
+          const pvLower = String(pv).toLowerCase();
           if (rule.paymentField === 'Website' && business.website) {
             if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
           } else if (rule.dbField.includes('.')) {
             const [parent, child] = rule.dbField.split('.');
-            const businessParent = (business as any)[parent];
-            if (businessParent?.[child] && String(businessParent[child]).toLowerCase() === pvLower) isMatch = true;
+            const parentObj = (business as any)[parent];
+            if (parentObj?.[child] && String(parentObj[child]).toLowerCase() === pvLower) isMatch = true;
           } else {
-            const businessValue = (business as any)[rule.dbField];
-            if (businessValue && String(businessValue).toLowerCase() === pvLower) isMatch = true;
+            const bval = (business as any)[rule.dbField];
+            if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
           }
         }
-        scoreBreakdown.push({ field: rule.paymentField, value: paymentValue, weight: rule.weight, matched: isMatch });
+        scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
       }
 
       for (const penalty of config.structuralPenalties || []) {
         if (penalty.check === 'isNullOrEmpty') {
-          const businessValue = (business as any)[penalty.dbField];
-          if (!businessValue || (Array.isArray(businessValue) && businessValue.length === 0)) {
+          const bval = (business as any)[penalty.dbField];
+          if (!bval || (Array.isArray(bval) && bval.length === 0)) {
             scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
           }
         }
@@ -275,15 +244,15 @@ console.log('---------------------------------------------------------');
         public_id: business.public_id || null,
         matchScore: finalScore,
         matchReason: `Direct Match: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
-        linkedPaymentsCount: linkedPaymentsCount,
-        campaignPinCode: "N/A - Direct",
+        linkedPaymentsCount,
+        campaignPinCode: 'N/A - Direct',
         campaignMailDate: null,
-        scoreBreakdown: scoreBreakdown,
+        scoreBreakdown
       });
     }
   }
 
-  // --- 5. Sort and Return ---
+  // --- 5) Sort & return ---
   console.log('--- Match Scores (before sorting): ---');
   potentialMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
   console.log('----------------------------------------');
