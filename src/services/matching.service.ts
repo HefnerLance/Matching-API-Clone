@@ -77,51 +77,64 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
     return [];
   }
 
-  // Compose finalQuery:
-  // - Require all present strong keys (AND of OR-buckets)
-  // - Weak clues only narrow within that set
-  let finalQuery: any;
+  // --- 2.1) Compose initial (strong) query ---
   const strongAndParts: any[] = [];
   if (pinConds.length)      strongAndParts.push({ $or: pinConds });
   if (oldPinConds.length)   strongAndParts.push({ $or: oldPinConds });
   if (publicIdConds.length) strongAndParts.push({ $or: publicIdConds });
 
+  let initialQuery: any;
   if (strongAndParts.length) {
-    finalQuery = strongAndParts.length === 1 ? strongAndParts[0] : { $and: strongAndParts };
-    if (weakConds.length) {
-      finalQuery = { $and: [ finalQuery, { $or: weakConds } ] };
-    }
+    initialQuery = strongAndParts.length === 1 ? strongAndParts[0] : { $and: strongAndParts };
+    if (weakConds.length) initialQuery = { $and: [ initialQuery, { $or: weakConds } ] };
   } else {
-    // No strong keys → fallback to OR of weak clues
-    finalQuery = { $or: weakConds };
+    initialQuery = weakConds.length ? { $or: weakConds } : null;
   }
 
-  console.log('--- Service executing MongoDB Aggregation with $match: ---');
-  console.log(JSON.stringify(finalQuery, null, 2));
-  console.log('---------------------------------------------------------');
+  if (!initialQuery) return [];
 
-  // --- 3) Aggregation ---
-  const aggregationPipeline = [
-    { $match: finalQuery },
-    { $limit: 50 },
-    {
-      $lookup: {
-        from: 'payments',
-        localField: 'business_id',
-        foreignField: 'business_id',
-        as: 'linkedPayments'
-      }
-    },
-    { $addFields: { linkedPaymentsCount: { $size: '$linkedPayments' } } }
-  ];
-
-  const matches: any[] = await businessesCollection
-    .aggregate(aggregationPipeline, { collation: { locale: 'en', strength: 2 } })
+  const runAgg = async (matchQuery: any) => businessesCollection
+    .aggregate([
+      { $match: matchQuery },
+      { $limit: 50 },
+      { $lookup: { from: 'payments', localField: 'business_id', foreignField: 'business_id', as: 'linkedPayments' } },
+      { $addFields: { linkedPaymentsCount: { $size: '$linkedPayments' } } }
+    ], { collation: { locale: 'en', strength: 2 } })
     .toArray();
+
+  console.log('--- Service executing MongoDB Aggregation with $match (INITIAL): ---');
+  console.log(JSON.stringify(initialQuery, null, 2));
+  console.log('------------------------------------------------------------------');
+
+  let matches: any[] = await runAgg(initialQuery);
+
+  // --- 2.2) Fallback: if pin provided but no matches, drop pin and retry ---
+  if (matches.length === 0 && pinConds.length > 0) {
+    let fallbackQuery: any = null;
+
+    const strongWithoutPin: any[] = [];
+    if (oldPinConds.length)   strongWithoutPin.push({ $or: oldPinConds });
+    if (publicIdConds.length) strongWithoutPin.push({ $or: publicIdConds });
+
+    if (strongWithoutPin.length) {
+      fallbackQuery = strongWithoutPin.length === 1 ? strongWithoutPin[0] : { $and: strongWithoutPin };
+      if (weakConds.length) fallbackQuery = { $and: [ fallbackQuery, { $or: weakConds } ] };
+    } else if (weakConds.length) {
+      fallbackQuery = { $or: weakConds };
+    }
+
+    if (fallbackQuery) {
+      console.warn('[match] Initial query with pincode returned 0; falling back without pincode.');
+      console.log('--- Service executing MongoDB Aggregation with $match (FALLBACK): ---');
+      console.log(JSON.stringify(fallbackQuery, null, 2));
+      console.log('---------------------------------------------------------------------');
+      matches = await runAgg(fallbackQuery);
+    }
+  }
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
 
-  // --- 4) Scoring (unchanged, with brand filter by source) ---
+  // --- 4) Scoring (with brand filter by source) ---
   const potentialMatches: PotentialMatch[] = [];
   const paymentDate = paymentData['date received'] ? new Date(paymentData['date received']) : new Date();
 
