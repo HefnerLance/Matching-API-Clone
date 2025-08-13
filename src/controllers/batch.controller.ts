@@ -4,7 +4,7 @@ import { findAndScoreMatches } from '../services/matching.service';
 import { fetchFromBubble, reconcileBubblePayment, patchToBubble } from '../services/bubble.service';
 import { fetchFromDomainNetworks, reconcileDomainNetworksPayment } from '../services/domainNetworks.service';
 
-const HIGH_SCORE_THRESHOLD = 175;
+const HIGH_SCORE_THRESHOLD = 150;
 const BATCH_SIZE = 10;
 
 // --- Helper Interfaces ---
