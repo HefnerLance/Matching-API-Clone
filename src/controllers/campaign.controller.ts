@@ -14,18 +14,10 @@ export const handleAddCampaign: RequestHandler = async (req, res, next) => {
     const result = await addCampaignToBusiness(id, campaign.trim());
 
     if (!result.modified) {
-      if (result.reason === 'missing_business') {
-        res.status(404).json({ error: 'business not found' }); return;
-      }
-      if (result.reason === 'missing_public_id') {
-        res.status(400).json({ error: 'business missing public_id' }); return;
-      }
-      if (result.reason === 'missing_campaign') {
-        res.status(404).json({ error: 'campaign not found' }); return;
-      }
-      if (result.reason === 'already_exists') {
-        res.status(200).json({ message: 'campaign already present', ...result }); return;
-      }
+      if (result.reason === 'missing_business') { res.status(404).json({ error: 'business not found' }); return; }
+      if (result.reason === 'missing_public_id') { res.status(400).json({ error: 'business missing public_id' }); return; }
+      if (result.reason === 'missing_campaign') { res.status(404).json({ error: 'campaign not found' }); return; }
+      if (result.reason === 'already_exists') { res.status(200).json({ message: 'campaign already present', ...result }); return; }
     }
 
     res.status(201).json({ message: 'campaign added', ...result });
