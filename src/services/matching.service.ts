@@ -25,22 +25,19 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
   const queryConditions: any[] = [];
 
 // --- 2. Build Query Conditions from Config ---
-const pinConds: any[] = [];
-const nonPinConds: any[] = [];
+const pinConds: any[] = [];           // campaign_list.pin_code
+const oldPinConds: any[] = [];        // old_pin_code
+const publicIdConds: any[] = [];      // public_id
+const weakConds: any[] = [];          // email, website, etc.
 
 for (const field of config.fields) {
   const paymentFieldKey = field.paymentField.toLowerCase().replace(/ /g, '_');
   const paymentValue = paymentData[paymentFieldKey];
-
   if (!paymentValue) continue;
 
-  // Source-specific query modification (keep your existing intent)
+  // Source-specific rules (keep your intent)
   if (source === 'bubble') {
-    if (field.dbField === 'old_pin_code') continue; // skip direct old_pin_code for bubble
-  } else {
-    // For non-Bubble sources you previously skipped pin_code entirely.
-    // That causes email-only widening. We want pin to help when present, so don't skip it.
-    // (If you must skip in some rare path, guard it with a flag.)
+    if (field.dbField === 'old_pin_code') continue; // skip old pin for Bubble
   }
 
   const value = String(paymentValue);
@@ -56,29 +53,44 @@ for (const field of config.fields) {
     condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
   }
 
-  if (Object.keys(condition).length === 0) continue;
+  if (!Object.keys(condition).length) continue;
 
-  // Separate pin vs non-pin for later composition
-  if (field.dbField === 'campaign_list.pin_code' || field.dbField === 'old_pin_code') {
+  // Bucket conditions
+  if (field.dbField === 'campaign_list.pin_code') {
     pinConds.push(condition);
+  } else if (field.dbField === 'old_pin_code') {
+    oldPinConds.push(condition);
+  } else if (field.dbField === 'public_id') {
+    publicIdConds.push(condition);
   } else {
-    nonPinConds.push(condition);
+    weakConds.push(condition);
   }
 }
 
-if (pinConds.length === 0 && nonPinConds.length === 0) return [];
+if (
+  pinConds.length === 0 &&
+  oldPinConds.length === 0 &&
+  publicIdConds.length === 0 &&
+  weakConds.length === 0
+) return [];
 
-// Build finalQuery: if we have a pin, REQUIRE it, and optionally AND with any other clues
+// Build finalQuery:
+// - If any strong group(s) exist, require all present strong groups (AND).
+// - Then, if there are weak clues, AND them as an optional OR-group to further narrow.
+const andParts: any[] = [];
+if (pinConds.length) andParts.push({ $or: pinConds });
+if (oldPinConds.length) andParts.push({ $or: oldPinConds });
+if (publicIdConds.length) andParts.push({ $or: publicIdConds });
+
 let finalQuery: any;
-if (pinConds.length > 0) {
-  // If you want pin-only: finalQuery = { $or: pinConds };
-  // Prefer pin AND (email/website/etc.) to narrow further when present:
-  finalQuery = nonPinConds.length > 0
-    ? { $and: [ { $or: pinConds }, { $or: nonPinConds } ] }
-    : { $or: pinConds };
+if (andParts.length) {
+  finalQuery = andParts.length === 1 ? andParts[0] : { $and: andParts };
+  if (weakConds.length) {
+    finalQuery = { $and: [ finalQuery, { $or: weakConds } ] };
+  }
 } else {
-  // No pincode available → fallback to your original OR across remaining clues
-  finalQuery = { $or: nonPinConds };
+  // No strong keys present → fallback to previous behavior
+  finalQuery = { $or: weakConds };
 }
 
 console.log('--- Service executing MongoDB Aggregation with $match: ---');
