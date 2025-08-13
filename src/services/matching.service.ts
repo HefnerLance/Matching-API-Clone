@@ -24,52 +24,66 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
   const config = getMatchConfig();
   const queryConditions: any[] = [];
 
-  // --- 2. Build Query Conditions from Config ---
-  for (const field of config.fields) {
-    const paymentFieldKey = field.paymentField.toLowerCase().replace(/ /g, '_');
-    const paymentValue = paymentData[paymentFieldKey];
+// --- 2. Build Query Conditions from Config ---
+const pinConds: any[] = [];
+const nonPinConds: any[] = [];
 
-    if (paymentValue) {
-      // Source-specific query modification
-      if (source === 'bubble') {
-        if (field.dbField === 'campaign_list.pin_code') {
-          // For Bubble, use the regex match on the campaign list
-        } else if (field.dbField === 'old_pin_code') {
-          // For Bubble, skip the direct match on old_pin_code
-          continue;
-        }
-      } else { // 'domainNetworks' or 'direct'
-        if (field.dbField === 'campaign_list.pin_code') {
-          // For non-Bubble sources, skip the regex on the campaign list
-          continue;
-        }
-      }
+for (const field of config.fields) {
+  const paymentFieldKey = field.paymentField.toLowerCase().replace(/ /g, '_');
+  const paymentValue = paymentData[paymentFieldKey];
 
-      const value = String(paymentValue);
-      let condition: any = {};
+  if (!paymentValue) continue;
 
-      if (field.useCollation || field.queryType === 'exact') {
-        condition[field.dbField] = value;
-      } else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
-        condition['website_normalized'] = normalizeRootDomain(value);
-      } else if (field.queryType === 'regex') {
-        condition[field.dbField] = { $regex: value, $options: 'i' };
-      } else if (field.queryType === 'exact-in-array') {
-        condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
-      }
-
-      if (Object.keys(condition).length > 0) {
-        queryConditions.push(condition);
-      }
-    }
+  // Source-specific query modification (keep your existing intent)
+  if (source === 'bubble') {
+    if (field.dbField === 'old_pin_code') continue; // skip direct old_pin_code for bubble
+  } else {
+    // For non-Bubble sources you previously skipped pin_code entirely.
+    // That causes email-only widening. We want pin to help when present, so don't skip it.
+    // (If you must skip in some rare path, guard it with a flag.)
   }
 
-  if (queryConditions.length === 0) return [];
-  const finalQuery = { $or: queryConditions };
+  const value = String(paymentValue);
+  let condition: any = {};
 
-  console.log('--- Service executing MongoDB Aggregation with $match: ---');
-  console.log(JSON.stringify(finalQuery, null, 2));
-  console.log('---------------------------------------------------------');
+  if (field.useCollation || field.queryType === 'exact') {
+    condition[field.dbField] = value;
+  } else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
+    condition['website_normalized'] = normalizeRootDomain(value);
+  } else if (field.queryType === 'regex') {
+    condition[field.dbField] = { $regex: value, $options: 'i' };
+  } else if (field.queryType === 'exact-in-array') {
+    condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
+  }
+
+  if (Object.keys(condition).length === 0) continue;
+
+  // Separate pin vs non-pin for later composition
+  if (field.dbField === 'campaign_list.pin_code' || field.dbField === 'old_pin_code') {
+    pinConds.push(condition);
+  } else {
+    nonPinConds.push(condition);
+  }
+}
+
+if (pinConds.length === 0 && nonPinConds.length === 0) return [];
+
+// Build finalQuery: if we have a pin, REQUIRE it, and optionally AND with any other clues
+let finalQuery: any;
+if (pinConds.length > 0) {
+  // If you want pin-only: finalQuery = { $or: pinConds };
+  // Prefer pin AND (email/website/etc.) to narrow further when present:
+  finalQuery = nonPinConds.length > 0
+    ? { $and: [ { $or: pinConds }, { $or: nonPinConds } ] }
+    : { $or: pinConds };
+} else {
+  // No pincode available → fallback to your original OR across remaining clues
+  finalQuery = { $or: nonPinConds };
+}
+
+console.log('--- Service executing MongoDB Aggregation with $match: ---');
+console.log(JSON.stringify(finalQuery, null, 2));
+console.log('---------------------------------------------------------');
 
   // --- 3. Execute Aggregation Pipeline ---
   const aggregationPipeline = [
