@@ -1,6 +1,3 @@
-// ==============================
-// routes/campaign.routes.ts
-// ==============================
 import { Router } from 'express';
 import { handleAddCampaign } from '../controllers/campaign.controller';
 
