@@ -1,7 +1,23 @@
 import { getDb } from '../database';
 import { getMatchConfig, normalizeRootDomain, normalizeWebsite } from './config.service';
 import { Business, PotentialMatch, ScoreBreakdownItem } from '../types';
+function getPaymentValue(paymentData: Record<string, any>, field: { paymentField: string }) {
+  // Normalize the paymentField to match your existing underscore-lowercase scheme
+  const normalizedKey = field.paymentField.toLowerCase().replace(/ /g, '_');
 
+  // Try normalized form first (works for most fields)
+  if (normalizedKey in paymentData && paymentData[normalizedKey] != null) {
+    return paymentData[normalizedKey];
+  }
+
+  // Fallback: try the exact field name as it appears in Bubble exports
+  if (field.paymentField in paymentData && paymentData[field.paymentField] != null) {
+    return paymentData[field.paymentField];
+  }
+
+  // Nothing found
+  return undefined;
+}
 /**
  * Finds potential business matches for a given payment data object, including building
  * a query, running an aggregation, and scoring the results.
@@ -25,37 +41,41 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
   const queryConditions: any[] = [];
 
 // --- 2. Build Query Conditions from Config ---
-const pinConds: any[] = [];           // campaign_list.pin_code
-const oldPinConds: any[] = [];        // old_pin_code
-const publicIdConds: any[] = [];      // public_id
-const weakConds: any[] = [];          // email, website, etc.
+const pinConds: any[] = [];      // campaign_list.pin_code
+const oldPinConds: any[] = [];   // old_pin_code
+const publicIdConds: any[] = []; // public_id
+const weakConds: any[] = [];     // email, website, etc.
 
 for (const field of config.fields) {
-  const paymentFieldKey = field.paymentField.toLowerCase().replace(/ /g, '_');
-  const paymentValue = paymentData[paymentFieldKey];
-  if (!paymentValue) continue;
+  const raw = getPaymentValue(paymentData, field);
+  // treat empty strings / null / undefined as "no value"
+  if (raw === undefined || raw === null || raw === '') continue;
 
-  // Source-specific rules (keep your intent)
-  if (source === 'bubble') {
-    if (field.dbField === 'old_pin_code') continue; // skip old pin for Bubble
+  // Source-specific skip/adjust (keep your prior intent)
+  if (source === 'bubble' && field.dbField === 'old_pin_code') {
+    continue; // Bubble: ignore old_pin_code
   }
 
-  const value = String(paymentValue);
+  const value = String(raw);
   let condition: any = {};
 
+  // Build a single-field condition based on queryType
   if (field.useCollation || field.queryType === 'exact') {
+    // exact compare (collation applied at aggregate() call)
     condition[field.dbField] = value;
   } else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
+    // you store normalized website in website_normalized
     condition['website_normalized'] = normalizeRootDomain(value);
   } else if (field.queryType === 'regex') {
     condition[field.dbField] = { $regex: value, $options: 'i' };
   } else if (field.queryType === 'exact-in-array') {
+    // anchor the whole value, case-insensitive
     condition[field.dbField] = { $regex: `^${value}$`, $options: 'i' };
   }
 
-  if (!Object.keys(condition).length) continue;
+  if (Object.keys(condition).length === 0) continue;
 
-  // Bucket conditions
+  // Bucket the condition
   if (field.dbField === 'campaign_list.pin_code') {
     pinConds.push(condition);
   } else if (field.dbField === 'old_pin_code') {
@@ -67,29 +87,24 @@ for (const field of config.fields) {
   }
 }
 
-if (
-  pinConds.length === 0 &&
-  oldPinConds.length === 0 &&
-  publicIdConds.length === 0 &&
-  weakConds.length === 0
-) return [];
+if (pinConds.length === 0 && oldPinConds.length === 0 && publicIdConds.length === 0 && weakConds.length === 0) {
+  return [];
+}
 
-// Build finalQuery:
-// - If any strong group(s) exist, require all present strong groups (AND).
-// - Then, if there are weak clues, AND them as an optional OR-group to further narrow.
-const andParts: any[] = [];
-if (pinConds.length) andParts.push({ $or: pinConds });
-if (oldPinConds.length) andParts.push({ $or: oldPinConds });
-if (publicIdConds.length) andParts.push({ $or: publicIdConds });
+// Compose finalQuery:
+// - If any strong keys exist, require all present strong groups (AND).
+// - Optionally AND an OR of weak clues to further narrow (but not widen).
+const strongAnd: any[] = [];
+if (pinConds.length) strongAnd.push({ $or: pinConds });
+if (oldPinConds.length) strongAnd.push({ $or: oldPinConds });
+if (publicIdConds.length) strongAnd.push({ $or: publicIdConds });
 
 let finalQuery: any;
-if (andParts.length) {
-  finalQuery = andParts.length === 1 ? andParts[0] : { $and: andParts };
-  if (weakConds.length) {
-    finalQuery = { $and: [ finalQuery, { $or: weakConds } ] };
-  }
+if (strongAnd.length) {
+  const strongClause = strongAnd.length === 1 ? strongAnd[0] : { $and: strongAnd };
+  finalQuery = weakConds.length ? { $and: [strongClause, { $or: weakConds }] } : strongClause;
 } else {
-  // No strong keys present → fallback to previous behavior
+  // No strong keys → fallback to weak OR (email/website/etc.)
   finalQuery = { $or: weakConds };
 }
 
