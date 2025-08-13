@@ -1,8 +1,17 @@
+// ==============================
+// services/matching.service.ts
+// ==============================
+
 import { getDb } from '../database';
 import { getMatchConfig, normalizeRootDomain, normalizeWebsite } from './config.service';
 import { Business, PotentialMatch, ScoreBreakdownItem } from '../types';
 
-function getPaymentValue(paymentData: Record<string, any>, field: { paymentField: string }) {
+// ANCHOR:UTILS -----------------
+
+function getPaymentValue(
+  paymentData: Record<string, any>,
+  field: { paymentField: string }
+) {
   // normalized_key: "Public business id" -> "public_business_id"
   const normalizedKey = field.paymentField.toLowerCase().replace(/ /g, '_');
   if (normalizedKey in paymentData && paymentData[normalizedKey] != null) return paymentData[normalizedKey];
@@ -10,10 +19,20 @@ function getPaymentValue(paymentData: Record<string, any>, field: { paymentField
   return undefined;
 }
 
-const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// ANCHOR:MAIN ------------------
 
+/**
+ * Finds potential business matches and scores them.
+ * Retrieval:
+ *   - Primary: public_id (explicit or derived from pincode)
+ *   - Fallbacks: weak clues (email/website), then website full-host OR root
+ * Scoring:
+ *   - Uses config.fields/temporalRules/structuralPenalties
+ *   - If a pincode was provided, prefer scoring against the exact campaign row
+ *   - Otherwise brand-gate campaigns by source
+ */
 export const findAndScoreMatches = async (paymentData: any, source: string): Promise<PotentialMatch[]> => {
-  // --- 1) Precompute ---
+  // ANCHOR:PRECOMPUTE ---------
   if (paymentData.pincode && !paymentData['public business id']) {
     const parts = String(paymentData.pincode).split('-');
     if (parts.length === 2) {
@@ -26,141 +45,119 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
   const businessesCollection = db.collection<Business>('business');
   const config = getMatchConfig();
 
-  // --- 2) Build query conditions (strong vs weak) ---
-  const pinConds: any[] = [];      // campaign_list.pin_code
-  const oldPinConds: any[] = [];   // old_pin_code
-  const publicIdConds: any[] = []; // public_id
-  const weakConds: any[] = [];     // email, website, etc.
+  // Pull frequently used payment inputs once
+  const pidRaw = getPaymentValue(paymentData, { paymentField: 'Public business id' }) as string | undefined;
+  const pinRaw = getPaymentValue(paymentData, { paymentField: 'pincode' }) as string | undefined;
+  const emailRaw = getPaymentValue(paymentData, { paymentField: 'Email' }) as string | undefined;
+  const websiteRaw = getPaymentValue(paymentData, { paymentField: 'Website' }) as string | undefined;
 
-  for (const field of config.fields) {
-    const paymentValue = getPaymentValue(paymentData, field);
-    if (paymentValue == null || paymentValue === '') continue;
-
-    // Source-specific: skip old_pin_code for Bubble
-    if (source === 'bubble' && field.dbField === 'old_pin_code') continue;
-
-    const value = String(paymentValue);
-    let condition: any = {};
-
-    // Special-case: PIN uses direct equality (fast, uses index)
-    if (field.dbField === 'campaign_list.pin_code') {
-      condition['campaign_list.pin_code'] = value; // exact equality
-    }
-    // Special-case: website_normalized forced to UPPERCASE input (preserve subdomains)
-    else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
-      const hostUpper = normalizeWebsite(value).toUpperCase(); // keep full host (e.g., NEWTON.MS.US)
-      condition['website_normalized'] = hostUpper;
-    }
-    // Exact (or collation-backed equality)
-    else if (field.useCollation || field.queryType === 'exact') {
-      condition[field.dbField] = value;
-    }
-    // Generic regex (case-insensitive)
-    else if (field.queryType === 'regex') {
-      condition[field.dbField] = { $regex: value, $options: 'i' };
-    }
-    // Exact-in-array (keep anchored regex for non-pin cases if any arise)
-    else if (field.queryType === 'exact-in-array') {
-      condition[field.dbField] = { $regex: `^${escapeRegex(value)}$`, $options: 'i' };
-    }
-
-    if (!Object.keys(condition).length) continue;
-
-    // Bucket by strength
-    if (field.dbField === 'campaign_list.pin_code')       pinConds.push(condition);
-    else if (field.dbField === 'old_pin_code')            oldPinConds.push(condition);
-    else if (field.dbField === 'public_id')               publicIdConds.push(condition);
-    else                                                  weakConds.push(condition);
+  // If no public_id, derive from pin
+  let derivedPid: string | undefined;
+  if (!pidRaw && pinRaw) {
+    const parts = String(pinRaw).split('-');
+    if (parts.length === 2) derivedPid = parts[1];
   }
 
-  // Force-add a strong public_id condition when pincode is present (defensive)
-  if (paymentData.pincode) {
-    const parts = String(paymentData.pincode).split('-');
-    if (parts.length === 2) {
-      publicIdConds.push({ public_id: parts[1] });
-    }
+  // ANCHOR:RETRIEVAL -----------
+
+  // Build weak OR (email/website) for fallbacks
+  const weakOr: any[] = [];
+  if (emailRaw) weakOr.push({ 'contact.email': String(emailRaw) });
+  if (websiteRaw) {
+    // Preserve subdomains: full host, uppercased (assumes website_normalized stored upper)
+    const fullUpper = normalizeWebsite(String(websiteRaw)).toUpperCase();
+    weakOr.push({ website_normalized: fullUpper });
   }
 
-  if (!pinConds.length && !oldPinConds.length && !publicIdConds.length && !weakConds.length) {
-    return [];
+  // Aggregation helper
+  const runAgg = async (matchQuery: any) =>
+    businessesCollection
+      .aggregate(
+        [
+          { $match: matchQuery },
+          { $limit: 50 },
+          {
+            $lookup: {
+              from: 'payments',
+              localField: 'business_id',
+              foreignField: 'business_id',
+              as: 'linkedPayments',
+            },
+          },
+          { $addFields: { linkedPaymentsCount: { $size: '$linkedPayments' } } },
+        ],
+        { collation: { locale: 'en', strength: 2 } }
+      )
+      .toArray();
+
+  let matches: any[] = [];
+
+  // Pass 1: public_id (explicit or derived)
+  const publicIdToUse = (pidRaw || derivedPid) ? String(pidRaw || derivedPid) : undefined;
+  if (publicIdToUse) {
+    const primaryQuery = { public_id: publicIdToUse };
+    console.log('--- Service executing MongoDB Aggregation with $match (PRIMARY: public_id) ---');
+    console.log(JSON.stringify(primaryQuery, null, 2));
+    console.log('--------------------------------------------------------------------------------');
+    matches = await runAgg(primaryQuery);
   }
 
-  // --- 2.1) Compose initial (strong) query ---
-  const strongAndParts: any[] = [];
-  if (pinConds.length)      strongAndParts.push({ $or: pinConds });
-  if (oldPinConds.length)   strongAndParts.push({ $or: oldPinConds });
-  if (publicIdConds.length) strongAndParts.push({ $or: publicIdConds });
-
-  let initialQuery: any;
-  if (strongAndParts.length) {
-    initialQuery = strongAndParts.length === 1 ? strongAndParts[0] : { $and: strongAndParts };
-    if (weakConds.length) initialQuery = { $and: [ initialQuery, { $or: weakConds } ] };
-  } else {
-    initialQuery = weakConds.length ? { $or: weakConds } : null;
+  // Pass 2: weak-only OR (email/website)
+  if (matches.length === 0 && weakOr.length > 0) {
+    const weakOnly = { $or: weakOr };
+    console.warn('[match] Primary public_id query returned 0; trying weak-only OR.');
+    console.log('--- Service executing MongoDB Aggregation with $match (WEAK-ONLY) ---');
+    console.log(JSON.stringify(weakOnly, null, 2));
+    console.log('--------------------------------------------------------------------');
+    matches = await runAgg(weakOnly);
   }
 
-  if (!initialQuery) return [];
-
-  const runAgg = async (matchQuery: any) => businessesCollection
-    .aggregate([
-      { $match: matchQuery },
-      { $limit: 50 },
-      { $lookup: { from: 'payments', localField: 'business_id', foreignField: 'business_id', as: 'linkedPayments' } },
-      { $addFields: { linkedPaymentsCount: { $size: '$linkedPayments' } } }
-    ], { collation: { locale: 'en', strength: 2 } })
-    .toArray();
-
-  console.log('--- Service executing MongoDB Aggregation with $match (INITIAL): ---');
-  console.log(JSON.stringify(initialQuery, null, 2));
-  console.log('------------------------------------------------------------------');
-
-  let matches: any[] = await runAgg(initialQuery);
-
-  // --- 2.2) Fallback: if pin provided but no matches, drop pin and retry ---
-  if (matches.length === 0 && pinConds.length > 0) {
-    let fallbackQuery: any = null;
-
-    const strongWithoutPin: any[] = [];
-    if (oldPinConds.length)   strongWithoutPin.push({ $or: oldPinConds });
-    if (publicIdConds.length) strongWithoutPin.push({ $or: publicIdConds });
-
-    if (strongWithoutPin.length) {
-      fallbackQuery = strongWithoutPin.length === 1 ? strongWithoutPin[0] : { $and: strongWithoutPin };
-      if (weakConds.length) fallbackQuery = { $and: [ fallbackQuery, { $or: weakConds } ] };
-    } else if (weakConds.length) {
-      fallbackQuery = { $or: weakConds };
-    }
-
-    if (fallbackQuery) {
-      console.warn('[match] Initial query with pincode returned 0; falling back without pincode.');
-      console.log('--- Service executing MongoDB Aggregation with $match (FALLBACK): ---');
-      console.log(JSON.stringify(fallbackQuery, null, 2));
-      console.log('---------------------------------------------------------------------');
-      matches = await runAgg(fallbackQuery);
-    }
+  // Pass 3: website dual-match (full host OR root) if still nothing and website present
+  if (matches.length === 0 && websiteRaw) {
+    const fullUpper = normalizeWebsite(String(websiteRaw)).toUpperCase();
+    const rootUpper = normalizeRootDomain(String(websiteRaw)).toUpperCase();
+    const dualWebsite = { $or: [{ website_normalized: fullUpper }, { website_normalized: rootUpper }] };
+    console.warn('[match] Weak-only returned 0; trying website full-host OR root.');
+    console.log('--- Service executing MongoDB Aggregation with $match (WEBSITE-DUAL) ---');
+    console.log(JSON.stringify(dualWebsite, null, 2));
+    console.log('-----------------------------------------------------------------------');
+    matches = await runAgg(dualWebsite);
   }
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
 
-  // --- 4) Scoring (with brand filter by source, plus direct fallback when no eligible campaigns) ---
+  // ANCHOR:SCORING --------------
+
   const potentialMatches: PotentialMatch[] = [];
   const paymentDate = paymentData['date received'] ? new Date(paymentData['date received']) : new Date();
+  const paymentPinLower = pinRaw ? String(pinRaw).toLowerCase() : null;
 
   for (const business of matches) {
     const linkedPaymentsCount = business.linkedPaymentsCount;
     const campaigns = Array.isArray(business.campaign_list) ? business.campaign_list : [];
 
-    // Apply brand gating
-    const eligibleCampaigns = campaigns.filter((c: any) => {
-      if (source === 'domainNetworks') return c.brand === 'domainnetworks.com';
-      if (source === 'bubble')         return c.brand !== 'domainnetworks.com';
-      return true; // 'direct' source
-    });
+    // Pick campaign rows to score:
+    // 1) If payment includes a pincode and it exists, score ONLY that exact row first (highest specificity).
+    // 2) Otherwise, fall back to brand-gated rows by source.
+    let campaignRows: any[] = [];
+    if (paymentPinLower) {
+      const exact = campaigns.find((c: any) => String(c.pin_code).toLowerCase() === paymentPinLower);
+      if (exact) campaignRows = [exact];
+    }
 
+    if (campaignRows.length === 0) {
+      campaignRows = campaigns.filter((c: any) => {
+        if (source === 'domainNetworks') return c.brand === 'domainnetworks.com';
+        if (source === 'bubble') return c.brand !== 'domainnetworks.com';
+        return true; // 'direct'
+      });
+    }
+
+    // Helper to push a direct match entry (no eligible campaign rows)
     const pushDirectMatch = () => {
       const scoreBreakdown: ScoreBreakdownItem[] = [];
       for (const rule of config.fields) {
-        if (rule.dbField === 'campaign_list.pin_code') continue;
+        if (rule.dbField === 'campaign_list.pin_code') continue; // no campaign to compare
         const pv = getPaymentValue(paymentData, rule);
         let isMatch = false;
         if (pv != null && pv !== '') {
@@ -176,19 +173,30 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
             if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
           }
         }
-        scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
+        scoreBreakdown.push({
+          field: rule.paymentField,
+          value: pv,
+          weight: rule.weight,
+          matched: isMatch,
+        });
       }
 
       for (const penalty of config.structuralPenalties || []) {
         if (penalty.check === 'isNullOrEmpty') {
           const bval = (business as any)[penalty.dbField];
           if (!bval || (Array.isArray(bval) && bval.length === 0)) {
-            scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
+            scoreBreakdown.push({
+              field: penalty.condition,
+              value: 'missing',
+              weight: penalty.weight,
+              matched: true,
+            });
           }
         }
       }
 
-      const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+      const finalScore = scoreBreakdown.reduce((acc, item) => (item.matched ? acc + item.weight : acc), 0);
+
       potentialMatches.push({
         businessId: business._id.toHexString(),
         name: business.name || null,
@@ -197,19 +205,22 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
         email: business.contact?.email || null,
         public_id: business.public_id || null,
         matchScore: finalScore,
-        matchReason: `Direct Match: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+        matchReason: `Direct Match: ${scoreBreakdown
+          .filter((r) => r.matched)
+          .map((r) => `${r.field} (${r.weight})`)
+          .join(', ')}`,
         linkedPaymentsCount,
         campaignPinCode: 'N/A - Direct',
         campaignMailDate: null,
-        scoreBreakdown
+        scoreBreakdown,
       });
     };
 
-    if (eligibleCampaigns.length > 0) {
-      for (const campaign of eligibleCampaigns) {
+    if (campaignRows.length > 0) {
+      for (const campaign of campaignRows) {
         const scoreBreakdown: ScoreBreakdownItem[] = [];
 
-        // A) Field-based scoring
+        // A) Field-based scoring (including pincode when a row is selected)
         for (const rule of config.fields) {
           const pv = getPaymentValue(paymentData, rule);
           let isMatch = false;
@@ -229,20 +240,41 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
               if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
             }
           }
-          scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
+
+          scoreBreakdown.push({
+            field: rule.paymentField,
+            value: pv,
+            weight: rule.weight,
+            matched: isMatch,
+          });
         }
 
-        // B) Temporal scoring
+        // B) Temporal scoring (based on the selected campaign row)
         if (campaign.mailed_on) {
           const mailDate = new Date(campaign.mailed_on);
           const diffDays = (paymentDate.getTime() - mailDate.getTime()) / (1000 * 3600 * 24);
           const rules = config.temporalRules;
           if (diffDays >= rules.recentMailing.windowDays.min && diffDays <= rules.recentMailing.windowDays.max) {
-            scoreBreakdown.push({ field: 'Recent Mailing', value: true, weight: rules.recentMailing.weight, matched: true });
+            scoreBreakdown.push({
+              field: 'Recent Mailing',
+              value: true,
+              weight: rules.recentMailing.weight,
+              matched: true,
+            });
           } else if (diffDays < 0) {
-            scoreBreakdown.push({ field: 'Mailed After Payment', value: true, weight: rules.mailedAfterPayment.weight, matched: true });
+            scoreBreakdown.push({
+              field: 'Mailed After Payment',
+              value: true,
+              weight: rules.mailedAfterPayment.weight,
+              matched: true,
+            });
           } else if (rules.oldMailing?.weight && diffDays > rules.recentMailing.windowDays.max) {
-            scoreBreakdown.push({ field: 'Old Mailing', value: true, weight: rules.oldMailing.weight, matched: true });
+            scoreBreakdown.push({
+              field: 'Old Mailing',
+              value: true,
+              weight: rules.oldMailing.weight,
+              matched: true,
+            });
           }
         }
 
@@ -251,12 +283,17 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
           if (penalty.check === 'isNullOrEmpty') {
             const bval = (business as any)[penalty.dbField];
             if (!bval || (Array.isArray(bval) && bval.length === 0)) {
-              scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
+              scoreBreakdown.push({
+                field: penalty.condition,
+                value: 'missing',
+                weight: penalty.weight,
+                matched: true,
+              });
             }
           }
         }
 
-        const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+        const finalScore = scoreBreakdown.reduce((acc, item) => (item.matched ? acc + item.weight : acc), 0);
 
         potentialMatches.push({
           businessId: business._id.toHexString(),
@@ -266,24 +303,32 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
           email: business.contact?.email || null,
           public_id: business.public_id || null,
           matchScore: finalScore,
-          matchReason: `Matched on: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+          matchReason: `Matched on: ${scoreBreakdown
+            .filter((r) => r.matched)
+            .map((r) => `${r.field} (${r.weight})`)
+            .join(', ')}`,
           linkedPaymentsCount,
           campaignPinCode: campaign.pin_code,
           campaignMailDate: campaign.mailed_on ? new Date(campaign.mailed_on).toISOString() : null,
-          scoreBreakdown
+          scoreBreakdown,
         });
       }
     } else {
-      // No eligible campaigns after brand gating → ensure we still emit a direct match
+      // No exact pin row and brand gating yielded nothing → ensure a direct match output
       pushDirectMatch();
     }
   }
 
-  // --- 5) Sort & return ---
+  // ANCHOR:RETURN ---------------
+
   console.log('--- Match Scores (before sorting): ---');
-  potentialMatches.forEach(m => console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`));
+  potentialMatches.forEach((m) =>
+    console.log(`  - ${m.name} (Campaign: ${m.campaignPinCode}): ${m.matchScore}`)
+  );
   console.log('----------------------------------------');
 
   potentialMatches.sort((a, b) => b.matchScore - a.matchScore);
   return potentialMatches;
 };
+
+// ANCHOR:EOF --------------------
