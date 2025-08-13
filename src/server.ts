@@ -93,19 +93,16 @@ const startServer = async (): Promise<void> => {
     next();
   });
 
-  // --- API Routes ---
-  const apiV1Router = express.Router();
-  apiV1Router.use(requireApiKey);
-  apiV1Router.use('/', matchingRoutes);
-  apiV1Router.use('/config', configRoutes);
-  apiV1Router.use('/batch', batchRoutes);
-  app.use('/api/v1', apiV1Router);
-app.use('/api/v1', campaignRoutes);
-  // Health check endpoint (unprotected)
-  app.get('/health', (req: Request, res: Response) => {
-    res.status(200).json({ status: 'UP' });
-  });
+ // --- API Routes ---
+const apiV1Router = express.Router();
+apiV1Router.use(requireApiKey);
 
+apiV1Router.use('/', matchingRoutes);
+apiV1Router.use('/config', configRoutes);
+apiV1Router.use('/batch', batchRoutes);
+apiV1Router.use('/', campaignRoutes);  // <-- move it here
+
+app.use('/api/v1', apiV1Router);
   // --- Start Server ---
   app.listen(config.port, () => {
     const port = config.port;
