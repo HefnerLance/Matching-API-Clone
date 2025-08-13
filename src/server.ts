@@ -8,6 +8,7 @@ import { connectToDatabase } from './database';
 import matchingRoutes from './routes/matching.routes';
 import configRoutes from './routes/config.routes';
 import batchRoutes from './routes/batch.routes';
+import campaignRoutes from './routes/campaign.routes';
 
 // Import the authentication middleware
 import { requireApiKey } from './middleware/auth';
@@ -99,7 +100,7 @@ const startServer = async (): Promise<void> => {
   apiV1Router.use('/config', configRoutes);
   apiV1Router.use('/batch', batchRoutes);
   app.use('/api/v1', apiV1Router);
-
+app.use('/api/v1', campaignRoutes);
   // Health check endpoint (unprotected)
   app.get('/health', (req: Request, res: Response) => {
     res.status(200).json({ status: 'UP' });
