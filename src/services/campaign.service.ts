@@ -1,7 +1,5 @@
-// ==============================
-// services/campaign.service.ts
-// ==============================
-import { ObjectId } from 'mongodb';
+
+import { ObjectId, UpdateFilter } from 'mongodb';
 import { getDb } from '../database';
 import { Business } from '../types';
 
@@ -23,10 +21,13 @@ export async function addCampaignToBusiness(
     throw new Error(`Invalid businessId: ${businessId}`);
   }
 
+  const col = db.collection<Business>('business');
+
   // Need public_id to compose the pin_code
-  const business = await db
-    .collection<Business>('business')
-    .findOne({ _id: new ObjectId(businessId) }, { projection: { public_id: 1 } });
+  const business = await col.findOne(
+    { _id: new ObjectId(businessId) },
+    { projection: { public_id: 1 } }
+  );
 
   if (!business) return { pin_code: '', modified: false, reason: 'missing_business' };
   if (!business.public_id) return { pin_code: '', modified: false, reason: 'missing_public_id' };
@@ -40,18 +41,24 @@ export async function addCampaignToBusiness(
 
   const pin_code = `${campaignCode}-${business.public_id}`;
 
-  // Idempotent push into business.campaign_list
-  const updateRes = await db.collection('business').updateOne(
+  type CampaignListItem = NonNullable<Business['campaign_list']>[number];
+  const entry: CampaignListItem = {
+    pin_code,
+    brand: campaign.brand ?? '',
+    mailed_on: campaign.mailed_on ? new Date(campaign.mailed_on as any) : undefined,
+  };
+
+  const update: UpdateFilter<Business> = {
+    $push: {
+      campaign_list: {
+        $each: [entry],
+      } as any,
+    },
+  };
+
+  const updateRes = await col.updateOne(
     { _id: new ObjectId(businessId), 'campaign_list.pin_code': { $ne: pin_code } },
-    {
-      $push: {
-        campaign_list: {
-          pin_code,
-          brand: campaign.brand ?? null,
-          mailed_on: campaign.mailed_on ? new Date(campaign.mailed_on as any) : null,
-        },
-      },
-    }
+    update
   );
 
   if (updateRes.modifiedCount === 0) {
