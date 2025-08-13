@@ -46,10 +46,10 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
     if (field.dbField === 'campaign_list.pin_code') {
       condition['campaign_list.pin_code'] = value; // exact equality
     }
-    // Special-case: website_normalized forced to UPPERCASE input
+    // Special-case: website_normalized forced to UPPERCASE input (preserve subdomains)
     else if (field.queryType === 'regex-normalized' && field.dbField === 'website') {
-      const normalizedUpper = normalizeRootDomain(value).toUpperCase();
-      condition['website_normalized'] = normalizedUpper;
+      const hostUpper = normalizeWebsite(value).toUpperCase(); // keep full host (e.g., NEWTON.MS.US)
+      condition['website_normalized'] = hostUpper;
     }
     // Exact (or collation-backed equality)
     else if (field.useCollation || field.queryType === 'exact') {
@@ -71,6 +71,14 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
     else if (field.dbField === 'old_pin_code')            oldPinConds.push(condition);
     else if (field.dbField === 'public_id')               publicIdConds.push(condition);
     else                                                  weakConds.push(condition);
+  }
+
+  // Force-add a strong public_id condition when pincode is present (defensive)
+  if (paymentData.pincode) {
+    const parts = String(paymentData.pincode).split('-');
+    if (parts.length === 2) {
+      publicIdConds.push({ public_id: parts[1] });
+    }
   }
 
   if (!pinConds.length && !oldPinConds.length && !publicIdConds.length && !weakConds.length) {
@@ -134,19 +142,71 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
 
   console.log(`Found ${matches.length} potential business matches from DB.`);
 
-  // --- 4) Scoring (with brand filter by source) ---
+  // --- 4) Scoring (with brand filter by source, plus direct fallback when no eligible campaigns) ---
   const potentialMatches: PotentialMatch[] = [];
   const paymentDate = paymentData['date received'] ? new Date(paymentData['date received']) : new Date();
 
   for (const business of matches) {
     const linkedPaymentsCount = business.linkedPaymentsCount;
+    const campaigns = Array.isArray(business.campaign_list) ? business.campaign_list : [];
 
-    if (business.campaign_list && business.campaign_list.length > 0) {
-      for (const campaign of business.campaign_list) {
-        // brand gating by source
-        if (source === 'domainNetworks' && campaign.brand !== 'domainnetworks.com') continue;
-        if (source === 'bubble' && campaign.brand === 'domainnetworks.com') continue;
+    // Apply brand gating
+    const eligibleCampaigns = campaigns.filter((c: any) => {
+      if (source === 'domainNetworks') return c.brand === 'domainnetworks.com';
+      if (source === 'bubble')         return c.brand !== 'domainnetworks.com';
+      return true; // 'direct' source
+    });
 
+    const pushDirectMatch = () => {
+      const scoreBreakdown: ScoreBreakdownItem[] = [];
+      for (const rule of config.fields) {
+        if (rule.dbField === 'campaign_list.pin_code') continue;
+        const pv = getPaymentValue(paymentData, rule);
+        let isMatch = false;
+        if (pv != null && pv !== '') {
+          const pvLower = String(pv).toLowerCase();
+          if (rule.paymentField === 'Website' && business.website) {
+            if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
+          } else if (rule.dbField.includes('.')) {
+            const [parent, child] = rule.dbField.split('.');
+            const parentObj = (business as any)[parent];
+            if (parentObj?.[child] && String(parentObj[child]).toLowerCase() === pvLower) isMatch = true;
+          } else {
+            const bval = (business as any)[rule.dbField];
+            if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
+          }
+        }
+        scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
+      }
+
+      for (const penalty of config.structuralPenalties || []) {
+        if (penalty.check === 'isNullOrEmpty') {
+          const bval = (business as any)[penalty.dbField];
+          if (!bval || (Array.isArray(bval) && bval.length === 0)) {
+            scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
+          }
+        }
+      }
+
+      const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
+      potentialMatches.push({
+        businessId: business._id.toHexString(),
+        name: business.name || null,
+        website: business.website || null,
+        address: business.address?.full_address || null,
+        email: business.contact?.email || null,
+        public_id: business.public_id || null,
+        matchScore: finalScore,
+        matchReason: `Direct Match: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
+        linkedPaymentsCount,
+        campaignPinCode: 'N/A - Direct',
+        campaignMailDate: null,
+        scoreBreakdown
+      });
+    };
+
+    if (eligibleCampaigns.length > 0) {
+      for (const campaign of eligibleCampaigns) {
         const scoreBreakdown: ScoreBreakdownItem[] = [];
 
         // A) Field-based scoring
@@ -169,7 +229,6 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
               if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
             }
           }
-
           scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
         }
 
@@ -215,53 +274,8 @@ export const findAndScoreMatches = async (paymentData: any, source: string): Pro
         });
       }
     } else {
-      // Direct matches (no campaigns)
-      const scoreBreakdown: ScoreBreakdownItem[] = [];
-
-      for (const rule of config.fields) {
-        if (rule.dbField === 'campaign_list.pin_code') continue;
-        const pv = getPaymentValue(paymentData, rule);
-        let isMatch = false;
-        if (pv != null && pv !== '') {
-          const pvLower = String(pv).toLowerCase();
-          if (rule.paymentField === 'Website' && business.website) {
-            if (normalizeWebsite(pvLower) === normalizeWebsite(business.website)) isMatch = true;
-          } else if (rule.dbField.includes('.')) {
-            const [parent, child] = rule.dbField.split('.');
-            const parentObj = (business as any)[parent];
-            if (parentObj?.[child] && String(parentObj[child]).toLowerCase() === pvLower) isMatch = true;
-          } else {
-            const bval = (business as any)[rule.dbField];
-            if (bval && String(bval).toLowerCase() === pvLower) isMatch = true;
-          }
-        }
-        scoreBreakdown.push({ field: rule.paymentField, value: pv, weight: rule.weight, matched: isMatch });
-      }
-
-      for (const penalty of config.structuralPenalties || []) {
-        if (penalty.check === 'isNullOrEmpty') {
-          const bval = (business as any)[penalty.dbField];
-          if (!bval || (Array.isArray(bval) && bval.length === 0)) {
-            scoreBreakdown.push({ field: penalty.condition, value: 'missing', weight: penalty.weight, matched: true });
-          }
-        }
-      }
-
-      const finalScore = scoreBreakdown.reduce((acc, item) => item.matched ? acc + item.weight : acc, 0);
-      potentialMatches.push({
-        businessId: business._id.toHexString(),
-        name: business.name || null,
-        website: business.website || null,
-        address: business.address?.full_address || null,
-        email: business.contact?.email || null,
-        public_id: business.public_id || null,
-        matchScore: finalScore,
-        matchReason: `Direct Match: ${scoreBreakdown.filter(r => r.matched).map(r => `${r.field} (${r.weight})`).join(', ')}`,
-        linkedPaymentsCount,
-        campaignPinCode: 'N/A - Direct',
-        campaignMailDate: null,
-        scoreBreakdown
-      });
+      // No eligible campaigns after brand gating → ensure we still emit a direct match
+      pushDirectMatch();
     }
   }
 

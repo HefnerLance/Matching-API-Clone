@@ -108,7 +108,17 @@ export const getMatchConfig = (): MatchConfig => matchConfig;
  */
 export const normalizeWebsite = (url: string): string => {
   if (!url) return '';
-  return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
+
+  try {
+    const u = new URL(url.includes('://') ? url : `http://${url}`);
+    // Remove only the 'www.' prefix from the hostname, keep everything else
+    const host = u.hostname.replace(/^www\./, '');
+    // Rebuild without protocol, but keep host + pathname
+    return `${host}${u.pathname}`.replace(/\/$/, '').toLowerCase();
+  } catch {
+    // Fallback for invalid URLs
+    return url.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, '');
+  }
 };
 
 /**
